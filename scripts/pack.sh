@@ -358,6 +358,19 @@ elif [[ "$PACK_OS" == mac ]]; then
   fi
 fi
 
+# Build the shared engine for native installer targets. Cross-packs may supply a
+# target-specific binary in their staging directory.
+infer_bin=late-infer
+if [[ "$PACK_OS" == win ]]; then
+  infer_bin=late-infer.exe
+fi
+if [[ "$PACK_OS" == "$HOST_OS" && "$PACK_ARCH" == "$(host_arch)" ]] && have_cargo; then
+  cargo build -p late-infer --release --locked
+  install -m 755 "$TARGET_DIR/release/$infer_bin" "$BIN_DIR/$infer_bin"
+elif [[ ! -f "$BIN_DIR/$infer_bin" ]]; then
+  echo "late: $INFERENCE_KEY late-infer unavailable; provide $BIN_DIR/$infer_bin for cross-packs" >&2
+fi
+
 echo "late: bundled Ollama + llama-server ($INFERENCE_KEY → $RES_DIR)"
 cp "$ROOT/docker/compose.yml" "$RES_DIR/docker/compose.yml"
 if [[ "$PACK_OS" == linux && -x "$BIN_DIR/ollama" && -x "$BIN_DIR/llama-server" ]]; then

@@ -45,14 +45,14 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           PACK_LINUX_ALL: "1"
         run: bash scripts/pack.sh ${{ matrix.args }}
-      - name: Confirm packed daemon
+      - name: Confirm packed daemon and inference engine
         shell: bash
         run: |
           set -euo pipefail
           case "${{ matrix.args }}" in
-            *--win*) test -f apps/desktop/resources-win/bin/late-daemon.exe ;;
-            *--mac*) test -f apps/desktop/resources-mac/bin/late-daemon ;;
-            *--linux*) test -f apps/desktop/resources/bin/late-daemon ;;
+            *--win*) test -f apps/desktop/resources-win/bin/late-daemon.exe && test -s apps/desktop/resources-win/bin/late-infer.exe ;;
+            *--mac*) test -f apps/desktop/resources-mac/bin/late-daemon && test -x apps/desktop/resources-mac/bin/late-infer ;;
+            *--linux*) test -f apps/desktop/resources/bin/late-daemon && test -x apps/desktop/resources/bin/late-infer ;;
             *) echo "late: unknown pack args ${{ matrix.args }}" >&2; exit 1 ;;
           esac
       - uses: actions/upload-artifact@v4
@@ -87,6 +87,8 @@ jobs:
           fail_on_unmatched_files: true
           files: dist/*
           body: |
+            Includes the shared `late-infer` binary for Qwen and Gemma 4. Model weights and GPU runtimes are separate. Late inference was hardware-tested on Intel GPUs only.
+
             Installers are **unsigned** (no Apple notarization or Windows Authenticode).
 
             - **macOS:** right-click Late → Open the first time.

@@ -22,7 +22,7 @@ Short clips already in the tree (same takes as the animated stills): [overview](
 
 ## What’s in the installer
 
-Ollama and llama-server still come with Late as **optional** helpers. The usual Local chat is **Late** (`late-infer` on this computer, `127.0.0.1:8010`). **Weights do not** come in the installer — click **Start** (compiles a Hub snapshot for your computer; can take minutes) or **Pull** / **Download** for Ollama / llama.cpp. vLLM is optional Docker. Start / Stop stay on **your computer** (loopback). **Add server** does not replace **Local**.
+The installer includes the shared `late-infer` binary, Ollama, and llama-server. The usual Local chat is **Late** (`late-infer` on this computer, `127.0.0.1:8010`). **Weights do not** come in the installer — click **Start** (compiles a Hub snapshot for your computer; can take minutes) or **Pull** / **Download** for Ollama / llama.cpp. vLLM is optional Docker. Start / Stop stay on **your computer** (loopback). **Add server** does not replace **Local**.
 
 | What you get | Picture |
 |---|---|
@@ -53,7 +53,7 @@ sequenceDiagram
 
 ## Install
 
-Download from **[Releases](https://github.com/Unaware-Kerbin/late/releases)** (latest app tag is [v0.1.21](https://github.com/Unaware-Kerbin/late/releases/tag/v0.1.21)). Pick the file for **your computer**:
+Download from **[Releases](https://github.com/Unaware-Kerbin/late/releases)** (latest app tag is [v0.1.22](https://github.com/Unaware-Kerbin/late/releases/tag/v0.1.22)). Pick the file for **your computer**:
 
 | Your computer | File | What you do |
 |---|---|---|
@@ -65,7 +65,7 @@ Download from **[Releases](https://github.com/Unaware-Kerbin/late/releases)** (l
 | Linux (Arch) | `Late-….pacman` | `sudo pacman -U`. AppImage also works. |
 | Linux (any) | `Late-…AppImage` | Make it executable, then double-click. |
 
-Example Mac name: `Late-0.1.21-mac-arm64.zip`. The number matches the GitHub tag. These files are unsigned. SSH still uses the `ssh` program already on your computer.
+Example Mac name: `Late-0.1.22-mac-arm64.zip`. The number matches the GitHub tag. These files are unsigned. SSH still uses the `ssh` program already on your computer.
 
 If Releases has no app files yet, [build it yourself](#install-from-source).
 
@@ -292,7 +292,7 @@ The **ci** workflow on each push is Rust tests, isolation greps, and advisory sc
 
 - `crates/late-core` — inventory, secrets, SSH/serial/PTY/SCP, policy, redact, pcap, API client, staging
 - `crates/late-daemon` — Axum JSON-RPC daemon
-- `crates/late-infer` — Late Local OpenAI `/v1` (Hugging Face safetensors, loopback). Not packed; not default-members
+- `crates/late-infer` — Late Local OpenAI `/v1` (Hugging Face safetensors, loopback). Bundled by native installer builds; outside the default Cargo workspace members
 - `crates/isolation-check` — sidecar firewall grep
 - `policies/` — vendor YAML permit lists
 - `apps/desktop` — Vite + React + xterm.js UI (Electron is the current shell; Tauri 2 is optional)
@@ -359,7 +359,7 @@ Artifacts land in `apps/desktop/release/`.
 
 ### Local inference (any GPU)
 
-Late packs Ollama and llama-server (Vulkan/Metal) into the installer. It does not bundle CUDA, ROCm, oneAPI, vLLM images, or model weights. vLLM Start needs Docker so it can pull on first use. The agent talks to a local server on loopback. NVIDIA, AMD, and Intel are all fine if the server you run uses that GPU.
+Late packs `late-infer`, Ollama, and llama-server (Vulkan/Metal) into native installers. It does not bundle CUDA, ROCm, oneAPI, vLLM images, or model weights. vLLM Start needs Docker so it can pull on first use. The agent talks to a local server on loopback. NVIDIA, AMD, and Intel are all fine if the server you run uses that GPU.
 
 See `docker/README.md` for the full matrix. Short version:
 
@@ -370,7 +370,9 @@ See `docker/README.md` for the full matrix. Short version:
 | llama.cpp | `http://127.0.0.1:8080/v1` | Bundled `llama-server` (Vulkan/Metal) |
 | vLLM | `http://127.0.0.1:8000/v1` | Docker image pull on first Start (optional) |
 
-**Late infer (not packed).** Agent → **Late** → **Local** → **Start** on your computer. That runs `late-infer` on loopback `127.0.0.1:8010`. First Start compiles a Hub snapshot into `~/.local/share/late/compiled/` (can take minutes). Many Instruct LLMs work; not every Hub repo. Compiler is **MLC-LLM** when `mlc_llm` is on PATH; **Qwen2** / **Gemma 4** still serve via Candle (NVIDIA/CUDA or Metal) or **OpenVINO GenAI** when the idle GPU on your computer is Intel. Default Hub id [`Qwen/Qwen2.5-0.5B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). OpenAI `tools` / `tool_choice`. Ollama / llama.cpp / vLLM stay optional. Weights stay out of the installer. CUDA/Metal optional crate features. Intel Start needs OpenVINO GenAI on your computer (`~/.local/share/late/intel-ov`); CPU is not that card. Loopback only — Late does not start inference on another host.
+**Late inference.** Agent → **Late** → **Local** → **Start** on your computer. That runs `late-infer` on loopback `127.0.0.1:8010`. First Start compiles a Hub snapshot into `~/.local/share/late/compiled/` (can take minutes). Many Instruct LLMs work; not every Hub repo. Compiler is **MLC-LLM** when `mlc_llm` is on PATH; **Qwen2** / **Gemma 4** still serve via Candle (NVIDIA/CUDA or Metal) or **OpenVINO GenAI** when the idle GPU on your computer is Intel. Default Hub id [`Qwen/Qwen2.5-0.5B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). OpenAI `tools` / `tool_choice`. Ollama / llama.cpp / vLLM stay optional. Weights stay out of the installer. CUDA/Metal optional crate features. Intel Start needs OpenVINO GenAI on your computer (`~/.local/share/late/intel-ov`); CPU is not that card. Loopback only — Late does not start inference on another host.
+
+**Packaged engine.** The `late-infer` executable is in the installer's `resources/bin` directory. Agent Orchestrator can use a running instance at `http://127.0.0.1:8010/v1` and expose chat to Late over MCP.
 
 **GPU validation.** Late inference has been tested on Intel GPUs only. On an Intel Arc Pro B70, OpenVINO GenAI served Qwen3 4B Instruct from a single-model export and Gemma 4 E2B Instruct from a split export. Both answered through Agent Orchestrator's MCP path. NVIDIA/CUDA and AMD/ROCm have not been hardware-tested for Late inference. AMD GPU serving is not implemented in `late-infer`. Requests for OpenAI-style server-sent events receive the completed reply once generation finishes.
 
