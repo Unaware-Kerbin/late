@@ -800,6 +800,7 @@ export async function openSession(
     setState({ connectPrompt: null, deviceEditor: null, connectProgress: null, connectFailed: null });
     // Do not await: inventory refresh floods the same WS and can delay first banner/login paint.
     void refreshAll();
+    return true;
   } catch (err) {
     if (epoch !== connectEpoch || isCancelled(err)) {
       setState({ connectProgress: null });

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { rpc } from "../lib/rpc";
-import { boot } from "../store";
+import { openSession } from "../store";
 import type { Vendor } from "../types";
 
 type NodeRow = {
@@ -24,7 +24,7 @@ function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export function ClabScreen() {
+export function ClabScreen({ onClose }: { onClose: () => void }) {
   const [host, setHost] = useState("");
   const [sshUser, setSshUser] = useState("");
   const [deviceUser, setDeviceUser] = useState("");
@@ -37,7 +37,6 @@ export function ClabScreen() {
   const [note, setNote] = useState("");
 
   useEffect(() => {
-    boot();
     void (async () => {
       try {
         const cfg = await rpc.call<{ host?: string; sshUser?: string; deviceUser?: string }>("clab.config", {});
@@ -83,28 +82,32 @@ export function ClabScreen() {
       setNote("Select at least one node.");
       return;
     }
-    const openWindow = window.lateRuntime?.openWindow;
-    if (!openWindow) {
-      setNote("Open this from the Late window so each device can get its own workspace.");
-      return;
-    }
-    setBusy("Opening a window for each device…");
+    setBusy("Preparing SSH connections…");
     setNote("");
     try {
       await rpc.call("clab.config", { save: true, host, sshUser, deviceUser });
       const jumpHost = `${sshUser.trim()}@${host.trim()}`;
+      onClose();
       for (const node of chosen) {
-        await openWindow({
-          role: "workspace",
-          host: node.ip,
-          port: 22,
-          username: deviceUser.trim(),
-          password,
-          savePassword: savePassword && password.length > 0,
-          jumpHost,
-          name: node.short,
-          vendor: node.vendor,
-        });
+        const connected = await openSession(
+          undefined,
+          "ssh",
+          { acceptUnknownHost: true, replaceHostKey: true },
+          {
+            host: node.ip,
+            port: 22,
+            username: deviceUser.trim(),
+            password,
+            saveSession: true,
+            savePassword: savePassword && password.length > 0,
+            name: node.short,
+            vendor: node.vendor,
+            jumpHost,
+            folder: "Containerlab",
+            allowAgent: !password,
+          },
+        );
+        if (!connected) break;
       }
     } catch (err) {
       setNote(errText(err));
@@ -152,11 +155,13 @@ export function ClabScreen() {
   return (
     <div className="clab-screen">
       <header className="clab-head">
-        <h1>Containerlab</h1>
-        <p>
-          Connect opens each selected node in its own Late window, saved in the Containerlab folder.
-          Chat in those windows keeps your Agent setting, including the orchestrator.
-        </p>
+        <div className="clab-title">
+          <h1>Containerlab</h1>
+          <button type="button" className="ghost" onClick={onClose} disabled={Boolean(busy)}>
+            Back to terminal
+          </button>
+        </div>
+        <p>SSH connections open in terminal tabs and are saved in the Containerlab folder.</p>
       </header>
       <form
         className="clab-form"

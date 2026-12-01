@@ -154,6 +154,14 @@ Device scrollback is wrapped as **BEGIN UNTRUSTED DEVICE OUTPUT** … **END UNTR
 
 ![MCP wrap BEGIN and END on your computer](docs/assets/late-mcp-wrap.webp)
 
+## Containerlab
+
+Open **Tools → Containerlab** in Late. Enter the lab host, the SSH user for that host, and the device user. Late uses your SSH key or agent to reach the lab host. If the devices need a password, enter it and select **Save device password on this computer** only if you want Late to remember it.
+
+Click **Refresh** to discover running nodes with management addresses. Select the nodes you want and click **Connect**. Late opens their SSH sessions in tabs in the current window, keeps existing tabs open, and saves the connections under **Sessions → Containerlab**. If a connection fails or you cancel it, Late stops opening the remaining selected nodes.
+
+For **RDP** or **VNC**, select one node and click the corresponding button.
+
 ## Staging and Push
 
 **Staging** (Tools) is a scratch pad on **your computer**. Write a CLI draft (or Ansible / Netmiko / Salt / Chef). **Push CLI** types it into an SSH or serial session you already opened. You pick that session in **Push session** (the inventory device can show the OS). Click **Push** to confirm — Enter does not confirm. The helper cannot Push.

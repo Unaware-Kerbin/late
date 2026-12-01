@@ -242,7 +242,7 @@ function DeviceIco({ kind }: { kind: Device["kind"] }) {
   return <HostIco />;
 }
 
-export function Sidebar() {
+export function Sidebar({ onOpenContainerlab }: { onOpenContainerlab: () => void }) {
   const inventory = useApp((s) => s.inventory);
   const selected = useApp((s) => s.selectedDeviceId);
   const [q, setQ] = useState("");
@@ -764,7 +764,7 @@ export function Sidebar() {
           }}
           onDoubleClick={() => {
             toggle(row.path);
-            if (row.path === "Containerlab") void window.lateRuntime?.openWindow?.({ role: "clab" });
+            if (row.path === "Containerlab") onOpenContainerlab();
           }}
           onContextMenu={(e) => openMenu({ kind: "folder", path: row.path, x: 0, y: 0 }, e)}
           onDragStart={(e) => {
@@ -858,7 +858,7 @@ export function Sidebar() {
           : row.id === "pcap"
             ? "pcap / tcpdump"
             : row.id === "clab"
-              ? "window per device"
+              ? "SSH and remote desktop"
               : "CLI / Ansible drafts";
       return (
         <button
@@ -870,7 +870,7 @@ export function Sidebar() {
             if (row.id === "pty") void openLocal();
             else if (row.id === "stage") openStagePane();
             else if (row.id === "clab") {
-              void window.lateRuntime?.openWindow?.({ role: "clab" });
+              onOpenContainerlab();
             } else openPcapPane();
           }}
           onDragOver={(e) => {

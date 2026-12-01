@@ -202,20 +202,15 @@ fn parse_node(node: &Value) -> Option<ClabNode> {
     if long.is_empty() {
         return None;
     }
-    let short_guess = short_from_long(&long);
-    let short = if !short_guess.is_empty() && short_guess != long {
-        short_guess
+    let named = label("clab-node-name");
+    let short = if !named.is_empty() {
+        named
     } else {
-        let named = label("clab-node-name");
-        if !named.is_empty() {
-            named
-        } else {
-            node.get("shortname")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&long)
-                .to_string()
-        }
+        node.get("shortname")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| short_from_long(&long))
     };
     let kind = {
         let labeled = label("clab-node-kind");
@@ -324,6 +319,20 @@ mod tests {
         assert_eq!(nodes[0].short, "pe1");
         assert_eq!(nodes[0].ip, "172.20.20.2");
         assert_eq!(nodes[0].vendor, Vendor::Generic);
+    }
+
+    #[test]
+    fn parse_inspect_prefers_explicit_node_names_in_hyphenated_labs() {
+        let raw = r#"[
+            {"name":"clab-demo-lab-edge-1","ipv4_address":"172.20.20.2/24",
+             "labels":{"clab-node-name":"edge-1"}},
+            {"name":"clab-demo-lab-edge-2","ipv4_address":"172.20.20.3/24",
+             "shortname":"edge-2"},
+            {"name":"clab-demo-edge-3","ipv4_address":"172.20.20.4/24"}
+        ]"#;
+        let nodes = parse_inspect(raw).unwrap();
+        let names: Vec<_> = nodes.iter().map(|node| node.short.as_str()).collect();
+        assert_eq!(names, ["edge-1", "edge-2", "edge-3"]);
     }
 
     #[test]

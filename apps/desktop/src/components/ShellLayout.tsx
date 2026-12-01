@@ -1,4 +1,5 @@
 import { Fragment, lazy, Suspense, useState, type CSSProperties, type DragEvent, type MouseEvent } from "react";
+import { ClabScreen } from "./ClabScreen";
 import { Sidebar } from "./Sidebar";
 import { Workspace } from "./Workspace";
 import { decodeShellDrag, draggingShell, endShellDrag, isAgentStacked, SHELL_DND, type ShellPaneId } from "../shell";
@@ -16,6 +17,7 @@ function AgentSlot() {
 }
 
 export function ShellLayout() {
+  const [clabOpen, setClabOpen] = useState(false);
   const chatOpen = useApp((s) => s.chatOpen);
   const layout = useApp((s) => s.layout);
   const order = useApp((s) => s.shellOrder);
@@ -55,7 +57,7 @@ export function ShellLayout() {
         <Fragment key={id}>
           {i > 0 && <ShellGutter axis="x" left={slots[i - 1]} right={id} />}
           <div {...bindSlot(id)} style={slotStyle(id, sideW, chatW, false)}>
-            {id === "side" && <Sidebar />}
+            {id === "side" && <Sidebar onOpenContainerlab={() => setClabOpen(true)} />}
             {id === "main" && (
               <>
                 <div
@@ -66,7 +68,10 @@ export function ShellLayout() {
                   onDragStart={(e) => onShellDragStart(e, "main")}
                   onDragEnd={onShellDragEnd}
                 />
-                <Workspace />
+                <div className="terminal-slot">
+                  <Workspace />
+                  {clabOpen && <ClabScreen onClose={() => setClabOpen(false)} />}
+                </div>
               </>
             )}
             {id === "chat" && <AgentSlot />}
