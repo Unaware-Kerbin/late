@@ -29,6 +29,10 @@ struct WorkerMsg {
     kind: Option<String>,
     #[serde(default)]
     finish_reason: Option<String>,
+    #[serde(default)]
+    prompt_tokens: u32,
+    #[serde(default)]
+    completion_tokens: u32,
 }
 
 pub struct OvSession {
@@ -137,6 +141,24 @@ pub fn intel_runtime_ok() -> bool {
 
 pub fn runtime_missing_msg() -> String {
     "late-infer cannot use the Intel GPU on your computer (this engine needs OpenVINO GenAI / Level Zero, not CUDA). Start will not run on CPU and call it that card.".into()
+}
+
+pub fn has_complete_ir(dir: &Path) -> bool {
+    let has_pair = |stem| {
+        ["xml", "bin"].iter().all(|suffix| {
+            std::fs::metadata(dir.join(format!("{stem}.{suffix}")))
+                .is_ok_and(|m| m.is_file() && m.len() > 0)
+        })
+    };
+    has_pair("openvino_model")
+        || [
+            "openvino_language_model",
+            "openvino_text_embeddings_model",
+            "openvino_text_embeddings_per_layer_model",
+            "openvino_vision_embeddings_model",
+        ]
+        .into_iter()
+        .all(has_pair)
 }
 
 fn worker_script_path() -> Result<PathBuf> {
@@ -273,16 +295,8 @@ impl OvSession {
         let _ = session.stdin.write_all(b"{\"op\":\"quit\"}\n");
         let _ = session.stdin.flush();
         let _ = session.child.wait();
-        if !ov_dir.join("openvino_model.xml").is_file()
-            && !ov_dir
-                .read_dir()
-                .map(|rd| {
-                    rd.filter_map(|e| e.ok())
-                        .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("xml"))
-                })
-                .unwrap_or(false)
-        {
-            bail!("OpenVINO IR is missing after convert. late-infer will not load Candle CPU as that Intel GPU.");
+        if !has_complete_ir(ov_dir) {
+            bail!("OpenVINO export is incomplete. Expected nonempty XML and BIN files for the decoder or each required Gemma graph.");
         }
         Ok(())
     }
@@ -293,7 +307,7 @@ impl OvSession {
         max_tokens: usize,
         temperature: Option<f64>,
         top_p: Option<f64>,
-    ) -> Result<(String, String)> {
+    ) -> Result<crate::engine::GenOut> {
         let req = serde_json::json!({
             "op": "generate",
             "prompt": prompt,
@@ -308,16 +322,37 @@ impl OvSession {
                 msg.error.unwrap_or_else(|| "OpenVINO generate failed".into())
             );
         }
-        Ok((
-            msg.text.unwrap_or_default(),
-            msg.finish_reason.unwrap_or_else(|| "stop".into()),
-        ))
+        Ok(crate::engine::GenOut {
+            text: msg.text.unwrap_or_default(),
+            prompt_tokens: msg.prompt_tokens,
+            completion_tokens: msg.completion_tokens,
+            finish_reason: if msg.finish_reason.as_deref() == Some("length") { "length" } else { "stop" },
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_gemma_requires_every_model_pair() {
+        let dir = std::env::temp_dir().join(format!("late-split-gemma-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for stem in [
+            "openvino_language_model",
+            "openvino_text_embeddings_model",
+            "openvino_text_embeddings_per_layer_model",
+            "openvino_vision_embeddings_model",
+        ] {
+            assert!(!has_complete_ir(&dir));
+            std::fs::write(dir.join(format!("{stem}.xml")), b"<net/>").unwrap();
+            assert!(!has_complete_ir(&dir));
+            std::fs::write(dir.join(format!("{stem}.bin")), [1]).unwrap();
+        }
+        assert!(has_complete_ir(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn runtime_env_override_false() {

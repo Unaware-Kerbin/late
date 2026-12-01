@@ -31,14 +31,8 @@ impl ChatRequest {
         !self.tool_choice.as_ref().is_some_and(ToolChoice::is_none)
     }
 
-    /// Stream and empty messages are 400. Tools never are.
+    /// Empty messages are rejected before generation.
     pub fn reject_reason(&self) -> Option<(&'static str, &'static str)> {
-        if self.stream.unwrap_or(false) {
-            return Some((
-                "late-infer does not stream yet; omit stream or set stream=false",
-                "invalid_request_error",
-            ));
-        }
         if self.messages.is_empty() {
             return Some(("messages must not be empty", "invalid_request_error"));
         }
@@ -224,6 +218,39 @@ pub struct Usage {
     pub total_tokens: u32,
 }
 
+/// Frame a completed reply for clients that request OpenAI SSE. Generation is buffered
+/// so model-specific tool markers can be parsed before any content is sent.
+pub fn buffered_chat_events(response: &ChatResponse) -> String {
+    use serde_json::json;
+    use std::fmt::Write as _;
+
+    let mut events = String::new();
+    for choice in &response.choices {
+        let mut delta = json!({"role": choice.message.role});
+        if let Some(content) = &choice.message.content {
+            delta["content"] = json!(content);
+        }
+        if let Some(calls) = &choice.message.tool_calls {
+            let calls: Vec<_> = calls.iter().enumerate().map(|(index, call)| {
+                json!({"index": index, "id": call.id, "type": call.kind, "function": call.function})
+            }).collect();
+            delta["tool_calls"] = json!(calls);
+        }
+        for (delta, finish) in [(delta, None), (json!({}), Some(choice.finish_reason))] {
+            let chunk = json!({
+                "id": response.id,
+                "object": "chat.completion.chunk",
+                "created": response.created,
+                "model": response.model,
+                "choices": [{"index": choice.index, "delta": delta, "finish_reason": finish}],
+            });
+            let _ = write!(events, "data: {chunk}\n\n");
+        }
+    }
+    events.push_str("data: [DONE]\n\n");
+    events
+}
+
 #[derive(Debug, Serialize)]
 pub struct ModelsResponse {
     pub object: &'static str,
@@ -327,7 +354,44 @@ mod tests {
     }
 
     #[test]
-    fn stream_true_is_400_tools_are_not() {
+    fn buffered_sse_preserves_tool_call_delta_and_finish_reason() {
+        use super::*;
+        let reply = ChatResponse {
+            id: "reply-id".into(),
+            object: "chat.completion",
+            created: 9,
+            model: "local".into(),
+            choices: vec![Choice {
+                index: 0,
+                message: ResponseMessage {
+                    role: "assistant",
+                    content: Some("PONG\n".into()),
+                    tool_calls: Some(vec![ToolCall {
+                        id: "call-id".into(),
+                        kind: "function",
+                        function: FunctionCall { name: "lookup".into(), arguments: "{}".into() },
+                    }]),
+                },
+                finish_reason: "tool_calls",
+            }],
+            usage: Usage { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
+        };
+        let events = buffered_chat_events(&reply);
+        let mut lines = events.lines().filter_map(|line| line.strip_prefix("data: "));
+        let chunk: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(chunk["object"], "chat.completion.chunk");
+        let delta = &chunk["choices"][0]["delta"];
+        assert_eq!(delta["content"], "PONG\n");
+        assert_eq!(delta["tool_calls"][0]["index"], 0);
+        assert_eq!(delta["tool_calls"][0]["function"]["arguments"], "{}");
+        let final_chunk: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(final_chunk["choices"][0]["finish_reason"], "tool_calls");
+        assert_eq!(lines.next(), Some("[DONE]"));
+        assert_eq!(lines.next(), None);
+    }
+
+    #[test]
+    fn accepts_streaming_requests_with_tools() {
         let tools = vec![serde_json::json!({"type":"function","function":{"name":"x"}})];
         let mut req = req_with(Some(tools), Some(ToolChoice::Mode("auto".into())));
         req.messages = vec![super::ChatMessage {
@@ -339,7 +403,7 @@ mod tests {
         }];
         assert!(req.reject_reason().is_none());
         req.stream = Some(true);
-        assert!(req.reject_reason().is_some());
+        assert!(req.reject_reason().is_none());
     }
 }
 

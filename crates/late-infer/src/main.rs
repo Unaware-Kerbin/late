@@ -371,6 +371,7 @@ async fn chat_completions(
         req.model.clone()
     };
 
+    let stream = req.stream.unwrap_or(false);
     let family = st.family;
     let result = tokio::task::spawn_blocking(move || {
         let mut eng = st.engine.blocking_lock();
@@ -397,7 +398,7 @@ async fn chat_completions(
                 };
                 (preamble, Some(calls), "tool_calls")
             };
-            Json(ChatResponse {
+            let response = ChatResponse {
                 id: format!("late-infer-{created}"),
                 object: "chat.completion",
                 created,
@@ -416,8 +417,16 @@ async fn chat_completions(
                     completion_tokens: out.completion_tokens,
                     total_tokens: out.prompt_tokens + out.completion_tokens,
                 },
-            })
-            .into_response()
+            };
+            if stream {
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream"), (header::CACHE_CONTROL, "no-cache")],
+                    openai::buffered_chat_events(&response),
+                )
+                    .into_response()
+            } else {
+                Json(response).into_response()
+            }
         }
         Ok(Err(e)) => (
             StatusCode::INTERNAL_SERVER_ERROR,

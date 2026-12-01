@@ -375,7 +375,7 @@ pub fn compile_hub(model_id: &str, revision: &str) -> Result<CompileManifest> {
             .map(Path::to_path_buf)
             .context("Hub snapshot has no directory")?;
         let ov_dir = compiler::blob_dir(model_id).join("openvino");
-        let have_ir = ov_dir.join("openvino_model.xml").is_file();
+        let have_ir = crate::intel::has_complete_ir(&ov_dir);
         if have_ir {
             manifest.serve = "openvino-genai".into();
             manifest.ir = Some(true);
@@ -390,9 +390,9 @@ pub fn compile_hub(model_id: &str, revision: &str) -> Result<CompileManifest> {
             status_line("exporting OpenVINO IR on your computer…");
             eprintln!("{}", format_compile_progress_line());
             crate::intel::OvSession::export_ir(model_id, &model_dir, &ov_dir)?;
-            if !ov_dir.join("openvino_model.xml").is_file() {
+            if !crate::intel::has_complete_ir(&ov_dir) {
                 anyhow::bail!(
-                    "OpenVINO IR is missing after convert. late-infer will not load Candle CPU as that Intel GPU."
+                    "OpenVINO IR is incomplete after conversion. late-infer will not load Candle CPU as that Intel GPU."
                 );
             }
             manifest.serve = "openvino-genai".into();
@@ -442,10 +442,10 @@ impl Engine {
             .map(Path::to_path_buf)
             .context("Hub snapshot has no directory")?;
         let ov_dir = compiler::blob_dir(model_id).join("openvino");
-        let have_ir = ov_dir.join("openvino_model.xml").is_file();
+        let have_ir = crate::intel::has_complete_ir(&ov_dir);
         if !have_ir {
             anyhow::bail!(
-                "OpenVINO IR is missing. Start refused to protect your computer. Download/compile must produce IR, or Convert only when MemAvailable is safe. {}",
+                "OpenVINO IR is missing or incomplete. Start refused to protect your computer. Download/compile must produce IR, or Convert only when MemAvailable is safe. {}",
                 crate::host_ram::HOST_RAM_VS_VRAM
             );
         }
@@ -577,17 +577,7 @@ impl Engine {
         top_p: Option<f64>,
     ) -> Result<GenOut> {
         if let Inner::IntelOv(session) = &mut self.inner {
-            let (text, finish) = session.generate(prompt, max_tokens, temperature, top_p)?;
-            let finish_reason: &'static str = match finish.as_str() {
-                "length" => "length",
-                _ => "stop",
-            };
-            return Ok(GenOut {
-                text,
-                prompt_tokens: 0,
-                completion_tokens: 0,
-                finish_reason,
-            });
+            return session.generate(prompt, max_tokens, temperature, top_p);
         }
         match &mut self.inner {
             Inner::Qwen2(m) => m.clear_kv_cache(),

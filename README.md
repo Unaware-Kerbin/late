@@ -372,6 +372,8 @@ See `docker/README.md` for the full matrix. Short version:
 
 **Late infer (not packed).** Agent → **Late** → **Local** → **Start** on your computer. That runs `late-infer` on loopback `127.0.0.1:8010`. First Start compiles a Hub snapshot into `~/.local/share/late/compiled/` (can take minutes). Many Instruct LLMs work; not every Hub repo. Compiler is **MLC-LLM** when `mlc_llm` is on PATH; **Qwen2** / **Gemma 4** still serve via Candle (NVIDIA/CUDA or Metal) or **OpenVINO GenAI** when the idle GPU on your computer is Intel. Default Hub id [`Qwen/Qwen2.5-0.5B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). OpenAI `tools` / `tool_choice`. Ollama / llama.cpp / vLLM stay optional. Weights stay out of the installer. CUDA/Metal optional crate features. Intel Start needs OpenVINO GenAI on your computer (`~/.local/share/late/intel-ov`); CPU is not that card. Loopback only — Late does not start inference on another host.
 
+**GPU validation.** Late inference has been tested on Intel GPUs only. On an Intel Arc Pro B70, OpenVINO GenAI served Qwen3 4B Instruct from a single-model export and Gemma 4 E2B Instruct from a split export. Both answered through Agent Orchestrator's MCP path. NVIDIA/CUDA and AMD/ROCm have not been hardware-tested for Late inference. AMD GPU serving is not implemented in `late-infer`. Requests for OpenAI-style server-sent events receive the completed reply once generation finishes.
+
 From this repo if Start cannot find the binary:
 
 ```bash

@@ -359,10 +359,7 @@ pub fn compile_snapshot(
 }
 
 fn intel_openvino_ir_present(model_id: &str) -> bool {
-    blob_dir(model_id)
-        .join("openvino")
-        .join("openvino_model.xml")
-        .is_file()
+    crate::intel::has_complete_ir(&blob_dir(model_id).join("openvino"))
 }
 
 fn manifest(
@@ -717,6 +714,11 @@ mod tests {
             .join("openvino");
         fs::create_dir_all(&ov).unwrap();
         fs::write(ov.join("openvino_model.xml"), b"<net/>").unwrap();
+        assert!(!intel_openvino_ir_present("Qwen/Qwen2.5-0.5B-Instruct"));
+        let bin = ov.join("openvino_model.bin");
+        fs::write(&bin, b"").unwrap();
+        assert!(!intel_openvino_ir_present("Qwen/Qwen2.5-0.5B-Instruct"));
+        fs::write(&bin, [1]).unwrap();
 
         std::env::set_var("LATE_INFER_ACCEL", "intel");
         std::env::set_var("LATE_INFER_PCI", "0000:08:00.0");

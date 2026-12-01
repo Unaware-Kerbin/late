@@ -31,6 +31,7 @@ SWAP_FULL_TOTAL_BYTES = 1024 * 1024 * 1024
 GPU_STAGING_BYTES = 2 * 1024 * 1024 * 1024
 
 _PIPE = None
+_SPLIT_GEMMA = False
 _DEVICE = None
 _DEVICE_NAME = None
 _PCI = None
@@ -386,12 +387,22 @@ def assert_weights_on_vram(core, device: str) -> dict[str, int]:
     return stats
 
 
-def has_ir(directory: Path) -> bool:
-    if not directory.is_dir():
-        return False
-    if (directory / "openvino_model.xml").is_file():
-        return True
-    return any(p.suffix == ".xml" for p in directory.glob("*.xml") if "tokenizer" not in p.name)
+def has_ir_pair(directory: Path, stem: str) -> bool:
+    files = (directory / f"{stem}.{suffix}" for suffix in ("xml", "bin"))
+    return all(path.is_file() and path.stat().st_size > 0 for path in files)
+
+
+def ir_layout(directory: Path) -> str | None:
+    if has_ir_pair(directory, "openvino_model"):
+        return "llm"
+    if all(has_ir_pair(directory, stem) for stem in (
+        "openvino_language_model",
+        "openvino_text_embeddings_model",
+        "openvino_text_embeddings_per_layer_model",
+        "openvino_vision_embeddings_model",
+    )):
+        return "gemma-split"
+    return None
 
 
 def export_ov_tokenizers(src: Path, dest: Path) -> None:
@@ -412,6 +423,7 @@ def export_ov_tokenizers(src: Path, dest: Path) -> None:
 def convert_hf_to_ov(src: Path, dest: Path) -> None:
     """Stream Hub weights to OpenVINO IR on disk. Prefer export-to-disk; do not 2× mmap into DRAM."""
     dest.mkdir(parents=True, exist_ok=True)
+    model_type = json.loads((src / "config.json").read_text(encoding="utf-8")).get("model_type")
     err = None
     with contextlib.redirect_stdout(sys.stderr):
         try:
@@ -420,7 +432,7 @@ def convert_hf_to_ov(src: Path, dest: Path) -> None:
             main_export(
                 model_name_or_path=str(src),
                 output=str(dest),
-                task="text-generation-with-past",
+                task="image-text-to-text" if model_type == "gemma4" else "text-generation-with-past",
                 trust_remote_code=True,
                 weight_format="fp16",
             )
@@ -508,7 +520,7 @@ def export_ir_to_disk(model_dir: Path, ov_dir: Path) -> None:
         raise RuntimeError(f"Hub snapshot is missing on your computer ({model_dir})")
     if not ov_dir.parts:
         raise RuntimeError("ov_dir missing")
-    if has_ir(ov_dir):
+    if ir_layout(ov_dir):
         if not (ov_dir / "openvino_tokenizer.xml").is_file():
             export_ov_tokenizers(model_dir, ov_dir)
         return
@@ -537,7 +549,7 @@ def export_ir_to_disk(model_dir: Path, ov_dir: Path) -> None:
     finally:
         stop.set()
         gc.collect()
-    if not has_ir(ov_dir):
+    if not ir_layout(ov_dir):
         raise RuntimeError(
             "OpenVINO IR is missing after convert. late-infer will not load Candle CPU as that Intel GPU."
         )
@@ -595,7 +607,7 @@ def op_convert(msg: dict) -> None:
 
 
 def op_load(msg: dict) -> None:
-    global _PIPE, _DEVICE, _DEVICE_NAME, _PCI
+    global _PIPE, _SPLIT_GEMMA, _DEVICE, _DEVICE_NAME, _PCI
     import openvino as ov
     import openvino_genai as ov_genai
 
@@ -606,10 +618,10 @@ def op_load(msg: dict) -> None:
     if not ov_dir.parts:
         raise RuntimeError("ov_dir missing")
 
-    ir_ready = has_ir(ov_dir)
+    layout = ir_layout(ov_dir)
     weights = safetensor_bytes(model_dir)
     mem = read_meminfo()
-    if not ir_ready:
+    if not layout:
         raise RuntimeError(
             f"{IR_MISSING_START} {HOST_RAM_VS_VRAM} "
             "(OpenVINO IR is missing; convert would mmap Hub safetensors into DRAM)"
@@ -633,7 +645,7 @@ def op_load(msg: dict) -> None:
             print("late-infer: adding OpenVINO tokenizer on your computer…", file=sys.stderr)
             with contextlib.redirect_stdout(sys.stderr):
                 export_ov_tokenizers(model_dir, ov_dir)
-        if not has_ir(ov_dir):
+        if not ir_layout(ov_dir):
             raise RuntimeError(
                 "OpenVINO IR is missing after convert. late-infer will not load Candle CPU as that Intel GPU."
             )
@@ -644,16 +656,18 @@ def op_load(msg: dict) -> None:
 
         print(f"late-infer: OpenVINO GenAI loading on {ov_device} ({name})", file=sys.stderr)
         cfg = gpu_pipeline_config(ov_dir)
+        pipeline = ov_genai.VLMPipeline if layout == "gemma-split" else ov_genai.LLMPipeline
         with contextlib.redirect_stdout(sys.stderr):
             try:
-                pipe = ov_genai.LLMPipeline(str(ov_dir), ov_device, **cfg)
+                pipe = pipeline(str(ov_dir), ov_device, **cfg)
             except TypeError:
-                pipe = ov_genai.LLMPipeline(str(ov_dir), ov_device)
+                pipe = pipeline(str(ov_dir), ov_device)
         stats = assert_weights_on_vram(core, ov_device)
     finally:
         stop.set()
 
     _PIPE = pipe
+    _SPLIT_GEMMA = layout == "gemma-split"
     _DEVICE = ov_device
     _DEVICE_NAME = name
     _PCI = format_pci(pci)
@@ -699,15 +713,21 @@ def op_generate(msg: dict) -> None:
     if isinstance(top_p, (int, float)) and 0 < float(top_p) < 1:
         cfg.top_p = float(top_p)
     with contextlib.redirect_stdout(sys.stderr):
-        text = _PIPE.generate(prompt, cfg)
-    if not isinstance(text, str):
-        text = str(text)
+        if _SPLIT_GEMMA:
+            cfg.apply_chat_template = False
+            result = _PIPE.generate(prompt, images=[], generation_config=cfg)
+        else:
+            result = _PIPE.generate([prompt], cfg)
+    metrics = result.perf_metrics
+    generated_tokens = metrics.get_num_generated_tokens()
     emit(
         {
             "ok": True,
             "op": "generate",
-            "text": text,
-            "finish_reason": "stop",
+            "text": result.texts[0],
+            "prompt_tokens": metrics.get_num_input_tokens(),
+            "completion_tokens": generated_tokens,
+            "finish_reason": "length" if generated_tokens >= max_tokens else "stop",
             "device": _DEVICE,
         }
     )
