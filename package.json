@@ -25,12 +25,14 @@
     "pack:win": "bash scripts/pack.sh --win"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "concurrently": "^9.1.2",
+    "tar": "^8.1.2"
   },
   "overrides": {
     "undici": "6.29.1",
     "@cursor/sdk": "1.4.2",
     "@electron/get": "5.1.0",
+    "cross-spawn": "7.1.2",
     "fast-uri": "3.1.9",
     "zod": "4.6.7",
     "brace-expansion@1": "1.1.21",
@@ -42,11 +44,21 @@
     "http-cache-semantics": "4.3.0",
     "source-map-js": "1.2.2",
     "vite": "6.4.6",
+    "minimatch": "11.0.10",
+    "glob": {
+      "minimatch": "3.1.5"
+    },
+    "dir-compare": {
+      "minimatch": "3.1.5"
+    },
+    "filelist": {
+      "minimatch": "5.1.9"
+    },
     "@electron/universal": {
-      "minimatch": "11.0.1"
+      "minimatch": "11.0.10"
     },
     "app-builder-lib": {
-      "minimatch": "11.0.1"
+      "minimatch": "11.0.10"
     }
   },
   "engines": {
