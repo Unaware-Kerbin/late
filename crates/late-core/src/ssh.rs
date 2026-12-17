@@ -5,6 +5,7 @@ use crate::known_hosts::{
     HostKeyCheck, KeyscanEntry, KnownHosts,
 };
 use crate::secrets::SecretStore;
+use crate::ssh_crypto::SshCryptoPolicy;
 use crate::types::{AuthProfile, Device};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::collections::HashMap;
@@ -43,8 +44,19 @@ static KEYSCAN_CACHE: Mutex<Option<(Instant, HashMap<String, String>)>> = Mutex:
 /// Serialize live keyscan probes — many NOS drop concurrent `ssh-keyscan`.
 static KEYSCAN_GATE: Mutex<()> = Mutex::new(());
 
-pub fn probe_fingerprint(host: &str, port: u16) -> Result<String> {
-    Ok(probe_keyscan(host, port)?.2)
+pub fn verify_fingerprint(
+    host: &str,
+    port: u16,
+    fingerprint: &str,
+    crypto: &SshCryptoPolicy,
+) -> Result<()> {
+    let selected = probe_keyscan_for_pin(host, port, Some(fingerprint), crypto)?;
+    if selected.fingerprint != fingerprint {
+        return Err(LateError::Ssh(
+            "fingerprint does not match the host key Late just scanned".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn keyscan_cache_key(host: &str, port: u16) -> String {
@@ -115,6 +127,8 @@ pub fn classify_connect_text(text: &str) -> Option<(&'static str, &'static str)>
         || s.contains("auth fail")
     {
         Some(("auth", "authentication failed"))
+    } else if s.contains("no matching key exchange method") || s.contains("no matching host key type") {
+        Some(("failed", "the server offers none of the allowed SSH algorithms"))
     } else if s.contains("timed out") || s.contains("timeout") || s.contains("connection timed out")
     {
         Some(("timeout", "connection timed out"))
@@ -308,17 +322,45 @@ fn probe_keyscan_text(host: &str, port: u16) -> Result<String> {
     Ok(text)
 }
 
-fn probe_keyscan(host: &str, port: u16) -> Result<(String, String, String)> {
-    let text = probe_keyscan_text(host, port)?;
-    let entry = pick_keyscan_entry_for_pin(&text, None)?;
-    Ok((entry.line, entry.algo, entry.fingerprint))
+fn matches_host_key(algorithm: &str, key_type: &str) -> bool {
+    algorithm == key_type
+        || (key_type == "ssh-rsa" && matches!(algorithm, "rsa-sha2-512" | "rsa-sha2-256"))
+}
+
+fn select_keyscan_entry(
+    text: &str,
+    entries: &[KeyscanEntry],
+    pinned: Option<&str>,
+    allowed: &[String],
+) -> Result<KeyscanEntry> {
+    if allowed.is_empty() {
+        return pick_keyscan_entry_for_pin(text, pinned);
+    }
+    if let Some(key) = pinned.and_then(|fp| entries.iter().find(|key| key.fingerprint == fp)) {
+        if allowed.iter().any(|algo| matches_host_key(algo, &key.algo)) {
+            return Ok(key.clone());
+        }
+        return Err(LateError::Ssh(format!(
+            "The pinned {} host key is excluded by Advanced SSH settings.",
+            key.algo
+        )));
+    }
+    for algo in allowed {
+        if let Some(key) = entries.iter().find(|key| matches_host_key(algo, &key.algo)) {
+            return Ok(key.clone());
+        }
+    }
+    Err(LateError::Ssh(
+        "The server presents none of the host key types selected in Advanced SSH settings.".into(),
+    ))
 }
 
 fn probe_keyscan_for_pin(
     host: &str,
     port: u16,
     pinned: Option<&str>,
-) -> Result<(String, Vec<KeyscanEntry>, KeyscanEntry)> {
+    crypto: &SshCryptoPolicy,
+) -> Result<KeyscanEntry> {
     let mut text = probe_keyscan_text(host, port)?;
     let mut entries = parse_keyscan_entries(&text);
     // If the pin is missing from a partial scan (common under concurrent keyscan
@@ -336,8 +378,7 @@ fn probe_keyscan_for_pin(
     if entries.is_empty() {
         return Err(unable_to_connect(host, port, "failed", "no SSH banner"));
     }
-    let chosen = pick_keyscan_entry_for_pin(&text, pinned)?;
-    Ok((text, entries, chosen))
+    select_keyscan_entry(&text, &entries, pinned, crypto.host_keys())
 }
 
 pub(crate) fn confined_identity(profile: &AuthProfile) -> Result<Option<PathBuf>> {
@@ -370,14 +411,17 @@ fn write_openssh_known_hosts(
 }
 
 /// OpenSSH will only connect if this host was already pinned in Late's TOML store.
-pub(crate) fn pinned_known_hosts_file(host: &str, port: u16) -> Result<(PathBuf, String)> {
-    let paths = LatePaths::discover();
-    let known = KnownHosts::load(&paths)?;
+fn pinned_known_hosts_file(
+    host: &str,
+    port: u16,
+    paths: &LatePaths,
+    crypto: &SshCryptoPolicy,
+) -> Result<(PathBuf, String)> {
+    let known = KnownHosts::load(paths)?;
     let hk = host_port_key(host, port);
     let pinned = known.pins.get(&hk).cloned();
-    let (_text, entries, chosen) = probe_keyscan_for_pin(host, port, pinned.as_deref())?;
-    let fps: Vec<_> = entries.iter().map(|e| e.fingerprint.as_str()).collect();
-    match known.check_any(&hk, fps) {
+    let chosen = probe_keyscan_for_pin(host, port, pinned.as_deref(), crypto)?;
+    match known.check(&hk, &chosen.fingerprint) {
         HostKeyCheck::Match => {}
         HostKeyCheck::Unknown => {
             return Err(LateError::Ssh(format!(
@@ -392,7 +436,7 @@ pub(crate) fn pinned_known_hosts_file(host: &str, port: u16) -> Result<(PathBuf,
             });
         }
     }
-    let path = write_openssh_known_hosts(&paths, host, port, &chosen.line)?;
+    let path = write_openssh_known_hosts(paths, host, port, &chosen.line)?;
     Ok((path, chosen.algo))
 }
 
@@ -403,6 +447,7 @@ pub fn open_ssh(
     known: &mut KnownHosts,
     paths: &LatePaths,
     opts: SshConnectOpts,
+    crypto: &SshCryptoPolicy,
     cols: u32,
     rows: u32,
     session_password: Option<String>,
@@ -423,14 +468,13 @@ pub fn open_ssh(
     if let Some(ref j) = jump {
         validate_jump(j)?;
     }
-    let (_text, entries, chosen) = match &jump {
-        Some(j) => probe_keyscan_via_jump(&host, port, pinned.as_deref(), j)?,
-        None => probe_keyscan_for_pin(&host, port, pinned.as_deref())?,
+    let chosen = match &jump {
+        Some(j) => probe_keyscan_via_jump(&host, port, pinned.as_deref(), j, crypto)?,
+        None => probe_keyscan_for_pin(&host, port, pinned.as_deref(), crypto)?,
     };
-    let fps: Vec<_> = entries.iter().map(|e| e.fingerprint.as_str()).collect();
     let presented = chosen.fingerprint.clone();
     let algo = chosen.algo.clone();
-    match known.check_any(&hk, fps) {
+    match known.check(&hk, &presented) {
         HostKeyCheck::Match => {}
         HostKeyCheck::Unknown => {
             if !opts.accept_unknown_host {
@@ -475,11 +519,12 @@ pub fn open_ssh(
 
     let mut cmd = CommandBuilder::new("ssh");
     cmd.arg("-tt");
-    apply_strict_host_opts_pty(&mut cmd, &kh, &algo);
+    apply_strict_host_opts_pty(&mut cmd, &kh);
     if let Some(ref j) = jump {
         cmd.arg("-o");
-        cmd.arg(proxy_jump_option(j)?);
+        cmd.arg(proxy_jump_option(j, crypto)?);
     }
+    apply_crypto_pty(&mut cmd, crypto, &algo, jump.is_some());
     cmd.arg("-p");
     cmd.arg(port.to_string());
     if let Some(key) = confined_identity(profile)? {
@@ -525,10 +570,10 @@ pub fn open_ssh(
     let master = pair.master;
 
     let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(256);
-    let (out_tx, _) = broadcast::channel::<Vec<u8>>(256);
+    let (out_tx, out_rx) = broadcast::channel::<Vec<u8>>(256);
     let (resize_tx, resize_rx) = mpsc::channel::<(u32, u32)>(8);
     let (close_tx, close_rx) = mpsc::channel::<()>(1);
-    let out_tx2 = out_tx.clone();
+    let reader_close = close_tx.clone();
     let io_handle = tokio::runtime::Handle::try_current().ok();
 
     std::thread::spawn(move || {
@@ -548,6 +593,7 @@ pub fn open_ssh(
             io_handle,
         );
         let _ = child.kill();
+        let _ = child.wait();
     });
 
     std::thread::spawn(move || {
@@ -556,17 +602,18 @@ pub fn open_ssh(
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    let _ = out_tx2.send(buf[..n].to_vec());
+                    let _ = out_tx.send(buf[..n].to_vec());
                 }
                 Err(_) => break,
             }
         }
+        let _ = reader_close.try_send(());
     });
 
     Ok((
         SshIo {
             tx: in_tx,
-            rx: out_tx.subscribe(),
+            rx: out_rx,
             resize: resize_tx,
             close: close_tx,
         },
@@ -582,7 +629,8 @@ pub fn exec_bytes(
     timeout: std::time::Duration,
     max_stdout: usize,
 ) -> Result<(Vec<u8>, String)> {
-    let (out, err, ok) = exec_bytes_result(device, profile, secrets, command, timeout, max_stdout)?;
+    let crypto = crate::config::load_settings_for(secrets.paths())?.ssh_crypto.resolve()?;
+    let (out, err, ok) = exec_bytes_result(device, profile, secrets, command, timeout, max_stdout, &crypto)?;
     if !ok && !crate::pcap::looks_like_pcap(&out) {
         return Err(LateError::Ssh(crate::pcap::explain_remote_capture_failure(
             &out, &err,
@@ -598,6 +646,7 @@ pub fn exec_bytes_result(
     command: &str,
     timeout: std::time::Duration,
     max_stdout: usize,
+    crypto: &SshCryptoPolicy,
 ) -> Result<(Vec<u8>, String, bool)> {
     let host = device
         .host
@@ -618,7 +667,7 @@ pub fn exec_bytes_result(
     } else {
         cmd.arg("-o").arg("BatchMode=yes");
     }
-    apply_strict_host_opts_std(&mut cmd, &host, port)?;
+    apply_strict_host_opts_std(&mut cmd, &host, port, secrets.paths(), crypto)?;
     cmd.arg("-o").arg("LogLevel=ERROR");
     cmd.arg("-o")
         .arg("ConnectTimeout=8")
@@ -694,6 +743,7 @@ pub fn spawn_exec(
     profile: &AuthProfile,
     secrets: &SecretStore,
     command: &str,
+    crypto: &SshCryptoPolicy,
 ) -> Result<std::process::Child> {
     let host = device
         .host
@@ -714,7 +764,7 @@ pub fn spawn_exec(
     } else {
         cmd.arg("-o").arg("BatchMode=yes");
     }
-    apply_strict_host_opts_std(&mut cmd, &host, port)?;
+    apply_strict_host_opts_std(&mut cmd, &host, port, secrets.paths(), crypto)?;
     cmd.arg("-o").arg("LogLevel=ERROR");
     cmd.arg("-o")
         .arg("ConnectTimeout=8")
@@ -753,7 +803,7 @@ impl Drop for CliSession {
 }
 
 impl CliSession {
-    pub fn open(device: &Device, profile: &AuthProfile, secrets: &SecretStore) -> Result<Self> {
+    pub fn open(device: &Device, profile: &AuthProfile, secrets: &SecretStore, crypto: &SshCryptoPolicy) -> Result<Self> {
         let host = device
             .host
             .clone()
@@ -773,10 +823,11 @@ impl CliSession {
                 pixel_height: 0,
             })
             .map_err(|e| LateError::Ssh(e.to_string()))?;
-        let (kh, algo) = pinned_known_hosts_file(&host, port)?;
+        let (kh, algo) = pinned_known_hosts_file(&host, port, secrets.paths(), crypto)?;
         let mut cmd = CommandBuilder::new("ssh");
         cmd.arg("-tt");
-        apply_strict_host_opts_pty(&mut cmd, &kh, &algo);
+        apply_strict_host_opts_pty(&mut cmd, &kh);
+        apply_crypto_pty(&mut cmd, crypto, &algo, false);
         cmd.arg("-p");
         cmd.arg(port.to_string());
         if let Some(key) = confined_identity(profile)? {
@@ -1300,13 +1351,22 @@ pub(crate) fn ssh_command_with_secret(
     })
 }
 
-pub(crate) fn apply_strict_host_opts_std(cmd: &mut Command, host: &str, port: u16) -> Result<()> {
-    let (kh, algo) = pinned_known_hosts_file(host, port)?;
-    apply_strict_std(cmd, &kh, &algo);
+pub(crate) fn apply_strict_host_opts_std(
+    cmd: &mut Command,
+    host: &str,
+    port: u16,
+    paths: &LatePaths,
+    crypto: &SshCryptoPolicy,
+) -> Result<()> {
+    let (kh, algo) = pinned_known_hosts_file(host, port, paths, crypto)?;
+    apply_strict_std(cmd, &kh);
+    for option in crypto_options(crypto, Some(&algo), false) {
+        cmd.arg("-o").arg(option);
+    }
     Ok(())
 }
 
-fn apply_strict_std(cmd: &mut Command, kh: &Path, algo: &str) {
+fn apply_strict_std(cmd: &mut Command, kh: &Path) {
     cmd.arg("-o").arg("StrictHostKeyChecking=yes");
     cmd.arg("-o")
         .arg(format!("UserKnownHostsFile={}", kh.display()));
@@ -1315,12 +1375,9 @@ fn apply_strict_std(cmd: &mut Command, kh: &Path, algo: &str) {
     cmd.arg("-o")
         .arg(format!("ConnectTimeout={}", SSH_CONNECT_TIMEOUT.as_secs()));
     cmd.arg("-o").arg("ConnectionAttempts=1");
-    if let Some(a) = sanitized_host_key_algo(algo) {
-        cmd.arg("-o").arg(format!("HostKeyAlgorithms={a}"));
-    }
 }
 
-fn apply_strict_host_opts_pty(cmd: &mut CommandBuilder, kh: &Path, algo: &str) {
+fn apply_strict_host_opts_pty(cmd: &mut CommandBuilder, kh: &Path) {
     cmd.arg("-o");
     cmd.arg("StrictHostKeyChecking=yes");
     cmd.arg("-o");
@@ -1347,9 +1404,63 @@ fn apply_strict_host_opts_pty(cmd: &mut CommandBuilder, kh: &Path, algo: &str) {
     cmd.arg(format!("ConnectTimeout={}", SSH_CONNECT_TIMEOUT.as_secs()));
     cmd.arg("-o");
     cmd.arg("ConnectionAttempts=1");
-    if let Some(a) = sanitized_host_key_algo(algo) {
+}
+
+fn crypto_options(
+    crypto: &SshCryptoPolicy,
+    pinned_type: Option<&str>,
+    explicit_proxy: bool,
+) -> Vec<String> {
+    let mut options = Vec::new();
+    let kex = crypto.kex_option();
+    let host_keys = crypto.host_keys();
+    if kex.is_some() || !host_keys.is_empty() {
+        // A reused master could have negotiated algorithms under different settings.
+        options.extend(["ControlPath=none".into(), "ControlMaster=no".into()]);
+        // Downstream OpenSSH builds can prepend separate GSS algorithms.
+        options.extend(["IgnoreUnknown=gssapikeyexchange".into(), "GSSAPIKeyExchange=no".into()]);
+    }
+    if let Some(kex) = kex {
+        options.push(kex);
+    }
+    if crypto.requires_post_quantum() && !explicit_proxy {
+        // An implicit OpenSSH proxy child would not inherit this policy.
+        options.push("ProxyCommand=none".into());
+    }
+    let hosts = if host_keys.is_empty() {
+        match pinned_type.and_then(sanitized_host_key_algo) {
+            Some("ssh-rsa") => "rsa-sha2-512,rsa-sha2-256,ssh-rsa".into(),
+            Some(algo) => algo.to_string(),
+            None => String::new(),
+        }
+    } else {
+        host_keys.iter()
+            .filter(|algo| pinned_type.is_none_or(|key| matches_host_key(algo, key)))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    if !hosts.is_empty() {
+        options.push(format!("HostKeyAlgorithms={hosts}"));
+    }
+    options
+}
+
+fn apply_crypto_pty(
+    cmd: &mut CommandBuilder,
+    crypto: &SshCryptoPolicy,
+    pinned_type: &str,
+    explicit_proxy: bool,
+) {
+    for option in crypto_options(crypto, Some(pinned_type), explicit_proxy) {
         cmd.arg("-o");
-        cmd.arg(format!("HostKeyAlgorithms={a}"));
+        cmd.arg(option);
+    }
+}
+
+pub(crate) fn apply_managed_ssh_crypto(cmd: &mut Command, crypto: &SshCryptoPolicy) {
+    for option in crypto_options(crypto, None, false) {
+        cmd.arg("-o").arg(option);
     }
 }
 
@@ -1378,10 +1489,15 @@ pub(crate) fn validate_scan_host(host: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' ))
 }
 
-pub(crate) fn proxy_jump_option(jump: &str) -> Result<String> {
+pub(crate) fn proxy_jump_option(jump: &str, crypto: &SshCryptoPolicy) -> Result<String> {
     validate_jump(jump)?;
+    let mut policy = String::new();
+    for option in crypto_options(crypto, None, false) {
+        policy.push_str(" -o ");
+        policy.push_str(&option);
+    }
     Ok(format!(
-        "ProxyCommand=ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UpdateHostKeys=no -o ConnectTimeout=8 -W %h:%p {jump}"
+        "ProxyCommand=ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UpdateHostKeys=no -o ConnectTimeout=8{policy} -W %h:%p {jump}"
     ))
 }
 
@@ -1395,13 +1511,15 @@ fn probe_keyscan_via_jump(
     port: u16,
     pinned: Option<&str>,
     jump: &str,
-) -> Result<(String, Vec<KeyscanEntry>, KeyscanEntry)> {
+    crypto: &SshCryptoPolicy,
+) -> Result<KeyscanEntry> {
     validate_jump(jump)?;
     if !validate_scan_host(host) {
         return Err(LateError::Message("device address is not a hostname or IP".into()));
     }
     let remote = format!("ssh-keyscan -T 5 -t ed25519,ecdsa,rsa -p {port} {host}");
     let mut cmd = Command::new("ssh");
+    apply_managed_ssh_crypto(&mut cmd, crypto);
     cmd.args([
         "-o",
         "BatchMode=yes",
@@ -1416,7 +1534,8 @@ fn probe_keyscan_via_jump(
     ]);
     let (stdout, stderr, _ok) = wait_command(cmd, KEYSCAN_TIMEOUT, host, port)?;
     let text = String::from_utf8_lossy(&stdout).into_owned();
-    if parse_keyscan_entries(&text).is_empty() {
+    let entries = parse_keyscan_entries(&text);
+    if entries.is_empty() {
         let combined = format!("{text}\n{}", String::from_utf8_lossy(&stderr));
         if let Some((cause, reason)) = classify_connect_text(&combined) {
             return Err(unable_to_connect(host, port, cause, reason));
@@ -1428,9 +1547,7 @@ fn probe_keyscan_via_jump(
             "no SSH banner via the lab host",
         ));
     }
-    let chosen = pick_keyscan_entry_for_pin(&text, pinned)?;
-    let entries = parse_keyscan_entries(&text);
-    Ok((text, entries, chosen))
+    select_keyscan_entry(&text, &entries, pinned, crypto.host_keys())
 }
 
 #[cfg(test)]
@@ -1439,10 +1556,24 @@ mod jump_tests {
 
     #[test]
     fn jump_option_is_batchmode_and_has_no_password_slot() {
-        let opt = proxy_jump_option("lab@192.0.2.10").unwrap();
+        let crypto = SshCryptoPolicy::default();
+        let opt = proxy_jump_option("lab@192.0.2.10", &crypto).unwrap();
         assert!(opt.contains("BatchMode=yes"));
         assert!(opt.contains("-W %h:%p lab@192.0.2.10"));
-        assert!(proxy_jump_option("lab;rm").is_err());
-        assert!(proxy_jump_option("-oProxyCommand=evil").is_err());
+        assert!(proxy_jump_option("lab;rm", &crypto).is_err());
+        assert!(proxy_jump_option("-oProxyCommand=evil", &crypto).is_err());
+    }
+
+    #[test]
+    fn custom_host_key_preference_uses_compatible_rsa_signatures_and_preserves_pins() {
+        let text = "router ssh-ed25519 YQ==\nrouter ssh-rsa Yg==\n";
+        let keys = parse_keyscan_entries(text);
+        let allowed = vec!["rsa-sha2-512".into(), "ssh-ed25519".into()];
+        assert_eq!(select_keyscan_entry(text, &keys, None, &allowed).unwrap().algo, "ssh-rsa");
+        assert_eq!(
+            select_keyscan_entry(text, &keys, Some(&keys[0].fingerprint), &allowed).unwrap().algo,
+            "ssh-ed25519"
+        );
+        assert!(select_keyscan_entry(text, &keys, Some(&keys[0].fingerprint), &allowed[..1]).is_err());
     }
 }

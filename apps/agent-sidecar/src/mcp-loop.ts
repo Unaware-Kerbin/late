@@ -267,7 +267,7 @@ async function pollMcpThread(opts: {
     if (opts.signal.aborted) throw new Error("stopped");
     let getRaw: string;
     try {
-      getRaw = await callMcpTool("chat_get", { thread_id: opts.threadId }, 8_000);
+      getRaw = await callMcpTool("chat_get", { thread_id: opts.threadId }, 8_000, opts.signal);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const recovered = extractMcpAssistantText(msg);
@@ -381,7 +381,12 @@ export async function runMcpChat(opts: {
         const wait = !canPoll;
         const sendTimeout = canPoll ? 15_000 : MCP_CHAT_CAP_MS;
         try {
-          const raw = await callMcpTool("chat_send", mcpChatSendArgs(message, threadId, wait), sendTimeout);
+          const raw = await callMcpTool(
+            "chat_send",
+            mcpChatSendArgs(message, threadId, wait),
+            sendTimeout,
+            opts.signal,
+          );
           extracted = extractMcpAssistantText(raw);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);

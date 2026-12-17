@@ -93,7 +93,7 @@ impl Tunnels {
         }
     }
 
-    pub fn open(&self, mut req: DesktopRequest) -> Result<DesktopInfo> {
+    pub fn open(&self, mut req: DesktopRequest, ssh_crypto: &crate::ssh_crypto::SshCryptoSettings) -> Result<DesktopInfo> {
         if !validate_scan_host(&req.host) {
             return Err(LateError::Message("desktop host must be a hostname or IP".into()));
         }
@@ -113,11 +113,12 @@ impl Tunnels {
             validate_jump(j)?;
         }
         let key = format!(
-            "{}|{}:{}|{}",
+            "{}|{}:{}|{}|{:?}",
             req.protocol.as_str(),
             req.host,
             req.port,
-            jump.as_deref().unwrap_or("")
+            jump.as_deref().unwrap_or(""),
+            jump.as_ref().map(|_| ssh_crypto),
         );
         {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -129,6 +130,7 @@ impl Tunnels {
             let local = free_loopback_port()?;
             let spec = forward_spec(local, &req.host, req.port)?;
             let mut cmd = Command::new("ssh");
+            crate::ssh::apply_managed_ssh_crypto(&mut cmd, &ssh_crypto.resolve()?);
             cmd.args([
                 "-N",
                 "-o",

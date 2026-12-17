@@ -154,6 +154,14 @@ Device scrollback is wrapped as **BEGIN UNTRUSTED DEVICE OUTPUT** … **END UNTR
 
 ![MCP wrap BEGIN and END on your computer](docs/assets/late-mcp-wrap.webp)
 
+## Advanced SSH
+
+Open **Settings → Advanced SSH** to choose the algorithms for new SSH connections. **Key exchange** controls how SSH establishes the session keys. **Server host key signatures** controls which signatures Late accepts when authenticating the server. Add and reorder algorithms to choose what OpenSSH can negotiate. An empty list uses automatic selection. For an existing host-key pin, keep a signature algorithm compatible with that key in your list.
+
+Enable **Require post-quantum key exchange** to allow only supported hybrid algorithms. Late supports ML-KEM with X25519 and sntrup761 with X25519 where the installed OpenSSH client offers them. The selected key-exchange list must include a hybrid algorithm that both sides support. The policy applies to SSH connections opened by Late, including managed Containerlab jump hops, SCP, remote captures, and desktop SSH tunnels. Connect again to apply changes to an open session. External staging tools use their own SSH clients and settings. For algorithm and OpenSSH version details, see [OpenSSH post-quantum cryptography](https://www.openssh.org/pq.html).
+
+When hybrid key exchange is required, use a jump host configured in Late so it can enforce the policy on that hop. The public-key discovery probe used to check server fingerprints performs no login.
+
 ## Containerlab
 
 Open **Tools → Containerlab** in Late. Enter the lab host, the SSH user for that host, and the device user. Late uses your SSH key or agent to reach the lab host. If the devices need a password, enter it and select **Save device password on this computer** only if you want Late to remember it.

@@ -1,0 +1,45 @@
+.ssh-advanced {
+  margin: 12px 0;
+}
+
+.ssh-algorithm-list {
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 8px 12px 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.ssh-algorithm-list legend {
+  padding: 0 4px;
+}
+
+.ssh-algorithm-list ol {
+  margin: 0 0 12px;
+  padding-left: 24px;
+}
+
+.ssh-algorithm-list li {
+  padding: 5px 0;
+}
+
+.ssh-algorithm-row,
+.ssh-algorithm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ssh-algorithm-row code {
+  flex: 1 1 225px;
+  overflow-wrap: anywhere;
+}
+
+.ssh-algorithm-row .hint {
+  margin: 0;
+}
+
+.ssh-algorithm-actions [aria-disabled="true"] {
+  opacity: .5;
+}

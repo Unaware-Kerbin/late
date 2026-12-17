@@ -155,12 +155,15 @@ export function isHostKeyError(err: unknown): { mismatch: boolean; host: string;
   const msg = err instanceof Error ? err.message : String(err);
   const data = err instanceof RpcError ? (err.data as Record<string, unknown> | undefined) : undefined;
   const lower = msg.toLowerCase();
+  const rpcCode = err instanceof RpcError ? err.code : undefined;
   const mismatch =
-    /mismatch|changed/.test(lower) || data?.kind === "host_key_mismatch" || data?.code === "host_key_mismatch";
+    rpcCode === -32022 || data?.kind === "host_key_mismatch" || data?.code === "host_key_mismatch" ||
+    /^(?:ssh: )?host key (?:mismatch|changed)\b/.test(lower);
   const untrusted =
-    /untrusted|unknown|tofu|host key/.test(lower) ||
+    rpcCode === -32021 ||
     data?.kind === "host_key_untrusted" ||
-    data?.code === "host_key_untrusted";
+    data?.code === "host_key_untrusted" ||
+    /^(?:ssh: )?host key (?:untrusted|unknown)\b/.test(lower);
   if (!mismatch && !untrusted) return null;
   const host = String(data?.host ?? /for ([^\s:]+)/.exec(msg)?.[1] ?? "");
   return {
@@ -171,7 +174,7 @@ export function isHostKeyError(err: unknown): { mismatch: boolean; host: string;
   };
 }
 
-class DaemonRpc {
+export class DaemonRpc {
   private ws: WebSocket | null = null;
   private nextId = 1;
   private pending = new Map<number, Pending>();
@@ -359,40 +362,47 @@ class DaemonRpc {
   async call<T = unknown>(
     method: string,
     params?: unknown,
-    timeoutOrOpts: number | { timeoutMs?: number; signal?: AbortSignal } = 30_000,
+    timeoutOrOpts: number | {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      onLateResult?: (result: T) => void;
+    } = 30_000,
   ): Promise<T> {
-    const timeoutMs = typeof timeoutOrOpts === "number" ? timeoutOrOpts : (timeoutOrOpts.timeoutMs ?? 30_000);
-    const signal = typeof timeoutOrOpts === "number" ? undefined : timeoutOrOpts.signal;
+    const opts = typeof timeoutOrOpts === "number" ? { timeoutMs: timeoutOrOpts } : timeoutOrOpts;
+    const { timeoutMs = 30_000, signal, onLateResult } = opts;
+    if (signal?.aborted) throw new RpcError("cancelled");
     await this.connect();
+    if (signal?.aborted) throw new RpcError("cancelled");
+
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-    let timer = 0;
-    const finish = (fn: () => void) => {
-      signal?.removeEventListener("abort", onAbort);
-      window.clearTimeout(timer);
-      fn();
-    };
-    const onAbort = () => {
-      if (!this.pending.has(id)) return;
-      this.pending.delete(id);
-      finish(() => reject(new RpcError("cancelled")));
-    };
-    if (signal?.aborted) {
-      reject(new RpcError("cancelled"));
-      return;
-    }
-    this.pending.set(id, {
-      resolve: (v) => finish(() => resolve(v as T)),
-      reject: (e) => finish(() => reject(e)),
-    });
-    this.ws!.send(JSON.stringify({ id, method, params: params ?? {} }));
-    signal?.addEventListener("abort", onAbort, { once: true });
-    timer = window.setTimeout(() => {
-      if (this.pending.has(id)) {
+      const finish = (fn: () => void) => {
+        signal?.removeEventListener("abort", onAbort);
+        window.clearTimeout(timer);
+        fn();
+      };
+      const abandon = (error: RpcError) => {
+        // The daemon may still complete a request that already went over the wire.
+        if (onLateResult) {
+          this.pending.set(id, { resolve: onLateResult as Pending["resolve"], reject: () => {} });
+        } else {
+          this.pending.delete(id);
+        }
+        finish(() => reject(error));
+      };
+      const onAbort = () => abandon(new RpcError("cancelled"));
+      const timer = window.setTimeout(() => abandon(new RpcError(`RPC timeout: ${method}`)), timeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, {
+        resolve: (v) => finish(() => resolve(v as T)),
+        reject: (e) => finish(() => reject(e)),
+      });
+      try {
+        this.ws!.send(JSON.stringify({ id, method, params: params ?? {} }));
+      } catch (err) {
         this.pending.delete(id);
-        finish(() => reject(new RpcError(`RPC timeout: ${method}`)));
+        finish(() => reject(err));
       }
-    }, timeoutMs);
     });
   }
 

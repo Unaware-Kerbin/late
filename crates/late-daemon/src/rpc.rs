@@ -128,7 +128,12 @@ async fn dispatch(app: &App, method: &str, params: Value) -> Result<Value, LateE
         }
         "settings.get" => Ok(serde_json::to_value(app.settings())?),
         "settings.set" => {
-            let settings: AppSettings = serde_json::from_value(unwrap_obj(&params, "settings"))?;
+            let values = unwrap_obj(&params, "settings");
+            let has_ssh_crypto = values.get("ssh_crypto").is_some();
+            let mut settings: AppSettings = serde_json::from_value(values)?;
+            if !has_ssh_crypto {
+                settings.ssh_crypto = app.settings().ssh_crypto;
+            }
             app.set_settings(settings.clone())?;
             Ok(serde_json::to_value(settings)?)
         }
@@ -188,6 +193,9 @@ async fn dispatch(app: &App, method: &str, params: Value) -> Result<Value, LateE
             let info = app.open_session(parse_open(&params)?)?;
             Ok(serde_json::to_value(info)?)
         }
+        "ssh.algorithms" => blocking(|| {
+            Ok(serde_json::to_value(late_core::ssh_crypto::supported_algorithms()?)?)
+        }).await,
         "clab.config" => {
             if json_flag(&params, &["save"]) {
                 let cfg = late_core::clab::ClabConfig {
@@ -207,7 +215,8 @@ async fn dispatch(app: &App, method: &str, params: Value) -> Result<Value, LateE
         "clab.discover" => {
             let host = req_str(&params, &["host", "clab_host"])?;
             let user = req_str(&params, &["ssh_user", "sshUser", "user"])?;
-            let nodes = blocking(move || late_core::clab::discover(&host, &user)).await?;
+            let crypto = app.settings().ssh_crypto;
+            let nodes = blocking(move || late_core::clab::discover(&host, &user, &crypto.resolve()?)).await?;
             let list: Vec<_> = nodes
                 .into_iter()
                 .map(|n| {
@@ -245,7 +254,7 @@ async fn dispatch(app: &App, method: &str, params: Value) -> Result<Value, LateE
                     password,
                     jump,
                     name,
-                })
+                }, &app.settings().ssh_crypto)
             })
             .await?;
             Ok(serde_json::to_value(info)?)

@@ -362,6 +362,11 @@ impl App {
         self.settings.lock().clone()
     }
 
+    fn ssh_crypto_policy(&self) -> Result<crate::ssh_crypto::SshCryptoPolicy> {
+        let crypto = self.settings.lock().ssh_crypto.clone();
+        crypto.resolve()
+    }
+
     pub fn set_settings(&self, settings: AppSettings) -> Result<()> {
         self.validate_settings_dir(&settings.pcap_dir)?;
         self.validate_settings_dir(&settings.log_dir)?;
@@ -371,6 +376,9 @@ impl App {
         settings.mcp_args = settings.mcp_args.trim().to_string();
         settings.mcp_url = settings.mcp_url.trim().to_string();
         crate::config::validate_mcp_http_url(&settings.mcp_url)?;
+        if settings.ssh_crypto != self.settings.lock().ssh_crypto {
+            settings.ssh_crypto.resolve()?;
+        }
         // Agent pane can pick This computer before the Settings folder is filled in.
         if !settings.mcp_cwd.trim().is_empty() {
             self.validate_settings_dir(&PathBuf::from(settings.mcp_cwd.trim()))?;
@@ -723,15 +731,11 @@ impl App {
             ));
         }
         let (h, p) = crate::known_hosts::parse_host_port_key(host.trim())?;
-        let observed = crate::ssh::probe_fingerprint(&h, p)?;
-        if observed != fp {
-            return Err(LateError::Ssh(
-                "fingerprint does not match the host key Late just scanned".into(),
-            ));
-        }
+        let crypto = self.ssh_crypto_policy()?;
+        crate::ssh::verify_fingerprint(&h, p, fp, &crypto)?;
         let hk = crate::known_hosts::host_port_key(&h, p);
         let mut inner = self.inner.lock();
-        inner.known.pin(&hk, &observed);
+        inner.known.pin(&hk, fp);
         inner.known.save(&self.paths)
     }
 
@@ -754,6 +758,7 @@ impl App {
                 allow_agent: req.allow_agent,
             },
         )?;
+        let crypto = self.ssh_crypto_policy()?;
         if let Some(jump) = req
             .jump_host
             .clone()
@@ -781,6 +786,7 @@ impl App {
                 accept_unknown_host: req.accept_unknown_host,
                 replace_host_key: req.replace_host_key,
             },
+            &crypto,
             req.cols.max(1),
             req.rows.max(1),
             ssh_pw,
@@ -973,6 +979,7 @@ impl App {
             device.host.as_deref().unwrap_or(""),
             device.port.unwrap_or(22),
             path,
+            &self.ssh_crypto_policy()?,
         )
     }
 
@@ -1004,6 +1011,7 @@ impl App {
             remote,
             &dest.to_string_lossy(),
             recursive,
+            &self.ssh_crypto_policy()?,
         )
     }
 
@@ -1030,6 +1038,7 @@ impl App {
             &src.to_string_lossy(),
             remote,
             recursive,
+            &self.ssh_crypto_policy()?,
         )
     }
 
@@ -1041,6 +1050,7 @@ impl App {
             device.host.as_deref().unwrap_or(""),
             device.port.unwrap_or(22),
             path,
+            &self.ssh_crypto_policy()?,
         )
     }
 
@@ -1053,6 +1063,7 @@ impl App {
             device.port.unwrap_or(22),
             path,
             dir,
+            &self.ssh_crypto_policy()?,
         )
     }
 
@@ -1188,6 +1199,7 @@ impl App {
             iface,
             count,
             bpf.unwrap_or(""),
+            &self.ssh_crypto_policy()?,
         )?;
         let dir = self.paths.data.join("pcap");
         crate::fsutil::mkdir_private(&dir)?;
@@ -1221,6 +1233,7 @@ impl App {
             iface,
             bpf.unwrap_or(""),
             file.clone(),
+            &self.ssh_crypto_policy()?,
         )?;
         let info = CaptureInfo {
             id: cap.id.clone(),
@@ -2117,10 +2130,20 @@ impl App {
             // Serial already did this; SSH/local must too so the UI can Enter-reconnect.
             // Skip SFTP/API: they attach a dead broadcast and would "drop" immediately.
             let emit_dropped = {
-                let g = inner.lock();
+                let mut g = inner.lock();
                 g.sessions
-                    .get(&sid)
-                    .map(|s| matches!(s.kind, SessionKind::Ssh | SessionKind::Serial | SessionKind::Local))
+                    .get_mut(&sid)
+                    .map(|s| {
+                        let was_connected = s.info.connected;
+                        if !matches!(s.kind, SessionKind::Ssh | SessionKind::Serial | SessionKind::Local) {
+                            return false;
+                        }
+                        s.info.connected = false;
+                        s.input = None;
+                        s.resize = None;
+                        s.close = None;
+                        was_connected
+                    })
                     .unwrap_or(false)
             };
             if emit_dropped {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { CONTAINERLAB_FOLDER, findSavedContainerlabDevice } from "../lib/clabSavedDevice";
 import { rpc } from "../lib/rpc";
-import { openSession } from "../store";
+import { getState, openSession } from "../store";
 import type { Vendor } from "../types";
 
 type NodeRow = {
@@ -96,23 +97,32 @@ export function ClabScreen({ onClose }: { onClose: () => void }) {
     try {
       await rpc.call("clab.config", { save: true, host, sshUser, deviceUser });
       const jumpHost = `${sshUser.trim()}@${host.trim()}`;
+      const username = deviceUser.trim();
       onClose();
       for (const node of chosen) {
+        const { inventory, auth } = getState();
+        const device = findSavedContainerlabDevice(inventory.devices, auth, {
+          host: node.ip,
+          jumpHost,
+          name: node.short,
+          username,
+          password,
+        });
         const connected = await openSession(
-          undefined,
+          device,
           "ssh",
           { acceptUnknownHost: true, replaceHostKey: true },
           {
             host: node.ip,
             port: 22,
-            username: deviceUser.trim(),
+            username,
             password,
             saveSession: true,
             savePassword: savePassword && password.length > 0,
             name: node.short,
             vendor: node.vendor,
             jumpHost,
-            folder: "Containerlab",
+            folder: CONTAINERLAB_FOLDER,
             allowAgent: !password,
           },
         );

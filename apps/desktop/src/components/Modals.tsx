@@ -10,6 +10,7 @@ import {
   cloudOffOptionSuffix,
 } from "../lib/cloudGate";
 import { approve, sidecarDiscoverMcp, sidecarProbe } from "../lib/sidecar";
+import { AdvancedSshSettings, AUTOMATIC_SSH_CRYPTO } from "./AdvancedSshSettings";
 import { TermHighlightEditor } from "./TermHighlightEditor";
 import {
   DENSITIES,
@@ -82,6 +83,7 @@ import {
   type Device,
   type DeviceKind,
   type SessionLogin,
+  type SshCryptoSettings,
   type Vendor,
 } from "../types";
 import { loadUpdateCheckOnStart, persistUpdateCheckOnStart } from "../lib/updatePrefs";
@@ -1010,7 +1012,15 @@ function SettingsModal() {
   const [mcpUrl, setMcpUrl] = useState(settings?.mcp_url ?? "");
   const [logDir, setLogDir] = useState(settings?.log_dir ?? "");
   const [logByDefault, setLogByDefault] = useState(Boolean(settings?.log_sessions_by_default));
+  const [advancedSsh, setAdvancedSsh] = useState(false);
+  const [sshCryptoDraft, setSshCryptoDraft] = useState<SshCryptoSettings>();
   const [checks, setChecks] = useState<Partial<Record<ProbeKind, ProbeState>>>({});
+  const title = useRef<HTMLHeadingElement>(null);
+  const sshCrypto = sshCryptoDraft ?? settings?.ssh_crypto;
+
+  useEffect(() => {
+    title.current?.focus();
+  }, [advancedSsh]);
 
   function settingsBaseFor(backend: ChatBackend): string {
     if (backend === "local") return vllm;
@@ -1072,8 +1082,28 @@ function SettingsModal() {
   }
   return (
     <div className="modal-root" onMouseDown={() => setState({ settingsOpen: false })}>
-      <div className="modal wide" onMouseDown={(e) => e.stopPropagation()}>
-        <h2>Settings</h2>
+      <div
+        className="modal wide"
+        role="dialog"
+        aria-labelledby="settings-title"
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && advancedSsh) {
+            e.stopPropagation();
+            setAdvancedSsh(false);
+          }
+        }}
+      >
+        <h2 id="settings-title" ref={title} tabIndex={-1}>{advancedSsh ? "Advanced SSH" : "Settings"}</h2>
+        {advancedSsh ? (
+          <>
+            <button type="button" className="ghost" onClick={() => setAdvancedSsh(false)}>Back to Settings</button>
+            <AdvancedSshSettings value={sshCrypto ?? AUTOMATIC_SSH_CRYPTO} onChange={setSshCryptoDraft} />
+          </>
+        ) : (
+          <button type="button" className="ghost" onClick={() => setAdvancedSsh(true)}>Advanced SSH</button>
+        )}
+        <div hidden={advancedSsh}>
         <label>Daemon bind<input value={bind} onChange={(e) => setBind(e.target.value)} /></label>
         <label>
           Default chat backend
@@ -1533,6 +1563,7 @@ function SettingsModal() {
         <ProviderKeyRow name="openrouter" label="OpenRouter API key" />
         <ProviderKeyRow name="custom" label="Custom OpenAI-compatible key" />
         <ProviderKeyRow name="mcp" label="MCP Bearer (Authorization header)" />
+        </div>
         <div className="actions">
           <button className="ghost" onClick={() => setState({ settingsOpen: false })}>Close</button>
           <button
@@ -1570,6 +1601,7 @@ function SettingsModal() {
                 pcap_dir: settings?.pcap_dir,
                 log_dir: logDir.trim() || settings?.log_dir,
                 log_sessions_by_default: logByDefault,
+                ssh_crypto: sshCrypto,
                 api_insecure_tls: insecureTls,
                 cloud_chat_enabled: cloudChat,
                 private_inference_hosts: privateHosts,

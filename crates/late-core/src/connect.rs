@@ -52,14 +52,9 @@ pub fn prepare_ssh(
     port: Option<u16>,
     name: Option<&str>,
     vendor: Option<Vendor>,
-    login: ConnectLogin,
+    mut login: ConnectLogin,
 ) -> Result<PreparedSsh> {
-    let typed_pw = login
-        .password
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
+    let typed_pw = login.password.take().filter(|s| !s.is_empty());
     let typed_user = login
         .username
         .as_deref()

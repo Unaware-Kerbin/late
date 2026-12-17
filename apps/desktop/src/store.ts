@@ -735,6 +735,11 @@ function connectTargetLabel(host: string | undefined, device?: Device, port?: nu
   return h;
 }
 
+function closeUnattachedSession(session: SessionInfo) {
+  if (!session.id) return;
+  void rpc.call("session.close", { sessionId: session.id, session_id: session.id }).catch(() => undefined);
+}
+
 export async function openSession(
   device?: Device,
   kind?: SessionKind,
@@ -793,11 +798,11 @@ export async function openSession(
         allowAgent: login?.allowAgent,
         allow_agent: login?.allowAgent,
       },
-      { timeoutMs: 28_000, signal: ac.signal },
+      { timeoutMs: 28_000, signal: ac.signal, onLateResult: closeUnattachedSession },
     );
     const info = coerceSession(result);
     if (epoch !== connectEpoch) {
-      void rpc.call("session.close", { sessionId: info.id, session_id: info.id }).catch(() => undefined);
+      closeUnattachedSession(info);
       return;
     }
     attachSession(info, device?.id ?? info.device_id ?? undefined, sessionKind, hostKeyFlags?.split);

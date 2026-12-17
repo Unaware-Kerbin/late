@@ -177,14 +177,21 @@ async function assertMcpHttp(url: string, s: Record<string, unknown>): Promise<v
 
 const enqueueMcpRpc = createRpcQueue();
 
-async function rpcLive(live: Live, method: string, params?: unknown, timeoutMs = 8000): Promise<unknown> {
+async function rpcLive(
+  live: Live,
+  method: string,
+  params?: unknown,
+  timeoutMs = 8000,
+  signal?: AbortSignal,
+): Promise<unknown> {
   return enqueueMcpRpc(async () => {
     if (live.kind === "http") {
       await assertMcpHttp(live.sess.url, await loadSettings());
+      signal?.throwIfAborted();
       return mcpHttpRpc(live.sess, method, params, timeoutMs);
     }
     return rpcStdio(live, method, params, timeoutMs);
-  });
+  }, signal);
 }
 
 export async function ensureMcpSession(force = false, overrideUrl?: string): Promise<void> {
@@ -280,7 +287,9 @@ export async function callMcpTool(
   lateName: string,
   args: Record<string, unknown>,
   timeoutMs = 60_000,
+  signal?: AbortSignal,
 ): Promise<string> {
+  signal?.throwIfAborted();
   const live = await ensureSession();
   const name = stripMcpPrefix(lateName);
   const s = await loadSettings();
@@ -291,7 +300,7 @@ export async function callMcpTool(
         ? s.use_all_gpus
         : true;
   const forwarded = withStartVllmGpuArgs(name, args, useAll);
-  const result = (await rpcLive(live, "tools/call", { name, arguments: forwarded }, timeoutMs)) as {
+  const result = (await rpcLive(live, "tools/call", { name, arguments: forwarded }, timeoutMs, signal)) as {
     content?: { type?: string; text?: string }[];
     isError?: boolean;
   };

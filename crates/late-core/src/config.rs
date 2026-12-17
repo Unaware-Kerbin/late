@@ -41,6 +41,7 @@ pub struct AppSettings {
     pub log_sessions_by_default: bool,
     /// Lab gear with private PKI. Default false — verify TLS.
     pub api_insecure_tls: bool,
+    pub ssh_crypto: crate::ssh_crypto::SshCryptoSettings,
     /// Cursor and public-internet OpenAI-compatible chat. Default false.
     /// Private-network (RFC1918 / .internal) OpenAI-compatible URLs do not need this.
     pub cloud_chat_enabled: bool,
@@ -105,6 +106,7 @@ impl Default for AppSettings {
             log_dir: dirs.data.join("logs"),
             log_sessions_by_default: false,
             api_insecure_tls: false,
+            ssh_crypto: crate::ssh_crypto::SshCryptoSettings::default(),
             cloud_chat_enabled: false,
             private_inference_hosts: String::new(),
             mcp_enabled: false,

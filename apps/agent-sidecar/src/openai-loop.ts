@@ -478,13 +478,24 @@ async function listModelsAt(kind: CompatKind, base: string): Promise<ModelList> 
 }
 
 export async function listLocalModels(): Promise<string[]> {
-  return (await listModelsAt("vllm", await resolveBase("vllm"))).models;
+  const base = await resolveBase("vllm");
+  if (await modelDiscoveryBlockReason("vllm", base)) return [];
+  return (await listModelsAt("vllm", base)).models;
+}
+
+async function modelDiscoveryBlockReason(kind: CompatKind, base: string): Promise<string | undefined> {
+  if (isLoopbackBase(base)) return;
+  try {
+    await assertChatAllowed(kind, base);
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
 }
 
 async function probeOllama(base: string): Promise<OllamaProbe> {
   const root = openaiRoot(base);
   try {
-    const native = await fetch(`${root}/api/tags`, { signal: AbortSignal.timeout(2000) });
+    const native = await fetchStayOnBox(`${root}/api/tags`, { signal: AbortSignal.timeout(2000) });
     if (native.ok) {
       const body = (await native.json()) as { models?: { name?: string; model?: string }[] };
       const models = (body.models ?? [])
@@ -511,7 +522,7 @@ async function probeOllama(base: string): Promise<OllamaProbe> {
         message: `Ollama online · ${listed.models.length} model${listed.models.length === 1 ? "" : "s"}`,
       };
     }
-    const ping = await fetch(`${root}/api/tags`, { signal: AbortSignal.timeout(1500) });
+    const ping = await fetchStayOnBox(`${root}/api/tags`, { signal: AbortSignal.timeout(1500) });
     if (ping.ok) return { models: [], ok: false, message: ollamaHelp(base, "empty") };
   } catch {
     /* offline */
@@ -520,7 +531,9 @@ async function probeOllama(base: string): Promise<OllamaProbe> {
 }
 
 export async function listOllamaModels(): Promise<OllamaProbe> {
-  return probeOllama(await resolveBase("ollama"));
+  const base = await resolveBase("ollama");
+  const blocked = await modelDiscoveryBlockReason("ollama", base);
+  return blocked ? { models: [], ok: false, message: blocked } : probeOllama(base);
 }
 
 async function probeLlamaCpp(base: string): Promise<OllamaProbe> {
@@ -536,7 +549,7 @@ async function probeLlamaCpp(base: string): Promise<OllamaProbe> {
     };
   }
   try {
-    const ping = await fetch(`${openaiRoot(base)}/health`, {
+    const ping = await fetchStayOnBox(`${openaiRoot(base)}/health`, {
       headers: await bearerFor("llamacpp", base),
       signal: AbortSignal.timeout(1500),
     });
@@ -554,7 +567,9 @@ async function probeLlamaCpp(base: string): Promise<OllamaProbe> {
 }
 
 export async function listLlamaCppModels(): Promise<OllamaProbe> {
-  return probeLlamaCpp(await resolveBase("llamacpp"));
+  const base = await resolveBase("llamacpp");
+  const blocked = await modelDiscoveryBlockReason("llamacpp", base);
+  return blocked ? { models: [], ok: false, message: blocked } : probeLlamaCpp(base);
 }
 
 export type ChatTargetMeta = { base: string; egress: ChatEgress };

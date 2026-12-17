@@ -92,11 +92,12 @@ pub fn save_config(cfg: &ClabConfig) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn discover(host: &str, ssh_user: &str) -> Result<Vec<ClabNode>> {
+pub fn discover(host: &str, ssh_user: &str, crypto: &crate::ssh_crypto::SshCryptoPolicy) -> Result<Vec<ClabNode>> {
     validate_jump(host)?;
     validate_user(ssh_user)?;
     let target = format!("{ssh_user}@{host}");
     let mut cmd = Command::new("ssh");
+    crate::ssh::apply_managed_ssh_crypto(&mut cmd, crypto);
     cmd.args([
         "-o",
         "BatchMode=yes",

@@ -174,6 +174,12 @@ export const LOCAL_INFERENCE_URL: Record<InferenceEngineBackend, string> = {
   ollama: "http://127.0.0.1:11434/v1",
 };
 
+export interface SshCryptoSettings {
+  key_exchange: string[];
+  host_keys: string[];
+  require_post_quantum: boolean;
+}
+
 export interface AppSettings {
   bind: string;
   vllm_base_url: string;
@@ -202,6 +208,7 @@ export interface AppSettings {
   log_dir?: string;
   /** When true, new SSH/serial/local sessions start writing a transcript under log_dir. */
   log_sessions_by_default?: boolean;
+  ssh_crypto?: SshCryptoSettings;
   api_insecure_tls?: boolean;
   cloud_chat_enabled?: boolean;
   /** Extra hostnames for air-gapped OpenAI-compatible servers (not RFC1918 / .internal). */
@@ -417,6 +424,7 @@ export function coerceSettings(raw: unknown): AppSettings | null {
     pcap_dir: str("pcap_dir", "pcapDir"),
     log_dir: str("log_dir", "logDir"),
     log_sessions_by_default: flag("log_sessions_by_default", "logSessionsByDefault") ?? false,
+    ssh_crypto: coerceSshCryptoSettings(pickRaw(r, "ssh_crypto", "sshCrypto")),
     api_insecure_tls: flag("api_insecure_tls", "apiInsecureTls") ?? false,
     cloud_chat_enabled: flag("cloud_chat_enabled", "cloudChatEnabled") ?? false,
     private_inference_hosts: str("private_inference_hosts", "privateInferenceHosts") ?? "",
@@ -426,6 +434,21 @@ export function coerceSettings(raw: unknown): AppSettings | null {
     mcp_args: str("mcp_args", "mcpArgs") ?? "",
     mcp_url: str("mcp_url", "mcpUrl", "mcp_base_url", "mcpBaseUrl") ?? "",
     use_all_gpus: flag("use_all_gpus", "useAllGpus") ?? true,
+  };
+}
+
+function coerceSshCryptoSettings(raw: unknown): SshCryptoSettings | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const settings = raw as Record<string, unknown>;
+  const list = (...keys: string[]) => {
+    const value = pickRaw(settings, ...keys);
+    if (!Array.isArray(value)) return [];
+    return [...new Set(value.filter((entry): entry is string => typeof entry === "string" && Boolean(entry.trim())))];
+  };
+  return {
+    key_exchange: list("key_exchange", "keyExchange"),
+    host_keys: list("host_keys", "hostKeys"),
+    require_post_quantum: pickRaw(settings, "require_post_quantum", "requirePostQuantum") === true,
   };
 }
 

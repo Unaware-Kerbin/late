@@ -486,7 +486,7 @@ async function dispatch(name: string, args: Record<string, unknown>, ctx: ToolCt
 
 async function proposeMcp(name: string, args: Record<string, unknown>, ctx: ToolCtx) {
   if (!mcpNeedsApprove(name)) {
-    return callMcpTool(name, args);
+    return callMcpTool(name, args, undefined, ctx.signal);
   }
   const raw = name.startsWith("mcp_") ? name.slice(4) : name;
   const pending: Omit<PendingApproval, "proposalId"> = {
@@ -497,7 +497,7 @@ async function proposeMcp(name: string, args: Record<string, unknown>, ctx: Tool
   };
   const decision = await awaitGate(ctx, pending, (p) => p.detail.mcp === raw);
   if (!decision.allow) return { executed: false, reason: "operator denied" };
-  const output = await callMcpTool(name, args);
+  const output = await callMcpTool(name, args, undefined, ctx.signal);
   rememberGrantedMcpCwdFromTool(name, args);
   return { executed: true, output };
 }

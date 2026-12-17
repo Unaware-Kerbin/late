@@ -3,10 +3,13 @@
  * Overlapping chat_get + add_allowed_dir (folder drop) can reset Streamable HTTP
  * and look like the orchestrator died.
  */
-export function createRpcQueue(): <T>(fn: () => Promise<T>) => Promise<T> {
+export function createRpcQueue() {
   let tail: Promise<void> = Promise.resolve();
-  return function enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const run = tail.then(fn, fn);
+  return function enqueue<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const run = tail.then(() => {
+      signal?.throwIfAborted();
+      return fn();
+    });
     tail = run.then(
       () => undefined,
       () => undefined,

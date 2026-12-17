@@ -14,9 +14,17 @@ pub struct ChatRequest {
     #[serde(default)]
     pub stream: Option<bool>,
     #[serde(default)]
+    pub stream_options: Option<StreamOptions>,
+    #[serde(default)]
     pub tools: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     pub tool_choice: Option<ToolChoice>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StreamOptions {
+    #[serde(default)]
+    pub include_usage: bool,
 }
 
 impl ChatRequest {
@@ -220,7 +228,7 @@ pub struct Usage {
 
 /// Frame a completed reply for clients that request OpenAI SSE. Generation is buffered
 /// so model-specific tool markers can be parsed before any content is sent.
-pub fn buffered_chat_events(response: &ChatResponse) -> String {
+pub fn buffered_chat_events(response: &ChatResponse, include_usage: bool) -> String {
     use serde_json::json;
     use std::fmt::Write as _;
 
@@ -237,15 +245,29 @@ pub fn buffered_chat_events(response: &ChatResponse) -> String {
             delta["tool_calls"] = json!(calls);
         }
         for (delta, finish) in [(delta, None), (json!({}), Some(choice.finish_reason))] {
-            let chunk = json!({
+            let mut chunk = json!({
                 "id": response.id,
                 "object": "chat.completion.chunk",
                 "created": response.created,
                 "model": response.model,
                 "choices": [{"index": choice.index, "delta": delta, "finish_reason": finish}],
             });
+            if include_usage {
+                chunk["usage"] = serde_json::Value::Null;
+            }
             let _ = write!(events, "data: {chunk}\n\n");
         }
+    }
+    if include_usage {
+        let chunk = json!({
+            "id": response.id,
+            "object": "chat.completion.chunk",
+            "created": response.created,
+            "model": response.model,
+            "choices": [],
+            "usage": response.usage,
+        });
+        let _ = write!(events, "data: {chunk}\n\n");
     }
     events.push_str("data: [DONE]\n\n");
     events
@@ -297,6 +319,7 @@ mod tests {
             temperature: None,
             top_p: None,
             stream: None,
+            stream_options: None,
             tools,
             tool_choice,
         }
@@ -376,16 +399,33 @@ mod tests {
             }],
             usage: Usage { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
         };
-        let events = buffered_chat_events(&reply);
+        let events = buffered_chat_events(&reply, false);
         let mut lines = events.lines().filter_map(|line| line.strip_prefix("data: "));
         let chunk: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
         assert_eq!(chunk["object"], "chat.completion.chunk");
+        assert!(chunk.get("usage").is_none());
         let delta = &chunk["choices"][0]["delta"];
         assert_eq!(delta["content"], "PONG\n");
         assert_eq!(delta["tool_calls"][0]["index"], 0);
         assert_eq!(delta["tool_calls"][0]["function"]["arguments"], "{}");
         let final_chunk: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
         assert_eq!(final_chunk["choices"][0]["finish_reason"], "tool_calls");
+        assert_eq!(lines.next(), Some("[DONE]"));
+        assert_eq!(lines.next(), None);
+
+        let req: ChatRequest = serde_json::from_value(serde_json::json!({
+            "messages": [], "stream": true, "stream_options": { "include_usage": true }
+        })).unwrap();
+        let events = buffered_chat_events(&reply, req.stream_options.unwrap().include_usage);
+        let mut lines = events.lines().filter_map(|line| line.strip_prefix("data: "));
+        for _ in 0..2 {
+            let chunk: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+            assert_eq!(chunk.get("usage"), Some(&serde_json::Value::Null));
+        }
+        let usage: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(usage["id"], reply.id);
+        assert_eq!(usage["choices"], serde_json::json!([]));
+        assert_eq!(usage["usage"], serde_json::to_value(&reply.usage).unwrap());
         assert_eq!(lines.next(), Some("[DONE]"));
         assert_eq!(lines.next(), None);
     }

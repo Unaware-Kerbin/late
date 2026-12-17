@@ -8,6 +8,7 @@ use crate::error::{LateError, Result};
 use crate::pcap::{self, looks_like_pcap, LiveCapture};
 use crate::secrets::SecretStore;
 use crate::ssh::{self, CliSession};
+use crate::ssh_crypto::SshCryptoPolicy;
 use crate::types::{AuthProfile, Device, Vendor};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -27,6 +28,7 @@ pub fn capture(
     iface: &str,
     count: u32,
     bpf: &str,
+    crypto: &SshCryptoPolicy,
 ) -> Result<Vec<u8>> {
     pcap::validate_iface(iface)?;
     pcap::validate_bpf(bpf)?;
@@ -41,13 +43,14 @@ pub fn capture(
         &sh,
         Duration::from_secs(8),
         8 * 1024 * 1024,
+        crypto,
     ) {
         Ok((out, _, _)) if looks_like_pcap(&out) => return Ok(out),
         Ok((out, err, _)) => notes.push(pcap::explain_remote_capture_failure(&out, &err)),
         Err(e) => notes.push(e.to_string()),
     }
 
-    match cli_capture(device, profile, secrets, iface, count, bpf) {
+    match cli_capture(device, profile, secrets, iface, count, bpf, crypto) {
         Ok(bytes) => Ok(bytes),
         Err(e) => {
             notes.push(e.to_string());
@@ -66,8 +69,9 @@ fn cli_capture(
     iface: &str,
     count: u32,
     bpf: &str,
+    crypto: &SshCryptoPolicy,
 ) -> Result<Vec<u8>> {
-    let mut cli = CliSession::open(device, profile, secrets)?;
+    let mut cli = CliSession::open(device, profile, secrets, crypto)?;
     let kind = prepare_cli(&mut cli, device.vendor)?;
 
     if let Some(bytes) = try_unix_shell(&mut cli, iface, count, bpf) {
@@ -420,12 +424,13 @@ pub fn start_live(
     iface: &str,
     bpf: &str,
     outfile: PathBuf,
+    crypto: &SshCryptoPolicy,
 ) -> Result<LiveCapture> {
     pcap::validate_iface(iface)?;
     pcap::validate_bpf(bpf)?;
-    match start_unix_stream(device, profile, secrets, iface, bpf, outfile.clone()) {
+    match start_unix_stream(device, profile, secrets, iface, bpf, outfile.clone(), crypto) {
         Ok(cap) => Ok(cap),
-        Err(unix_err) => match start_cli_worker(device, profile, secrets, iface, bpf, outfile) {
+        Err(unix_err) => match start_cli_worker(device, profile, secrets, iface, bpf, outfile, crypto) {
             Ok(cap) => Ok(cap),
             Err(cli_err) => Err(LateError::Pcap(format!(
                 "{cli_err} (unix tcpdump stream: {unix_err})"
@@ -449,9 +454,10 @@ fn start_unix_stream(
     iface: &str,
     bpf: &str,
     outfile: PathBuf,
+    crypto: &SshCryptoPolicy,
 ) -> Result<LiveCapture> {
     let sh = pcap::remote_tcpdump_live_sh(iface, bpf)?;
-    let mut child = ssh::spawn_exec(device, profile, secrets, &sh)?;
+    let mut child = ssh::spawn_exec(device, profile, secrets, &sh, crypto)?;
     let stdout = child
         .stdout
         .take()
@@ -506,6 +512,7 @@ fn start_cli_worker(
     iface: &str,
     bpf: &str,
     outfile: PathBuf,
+    crypto: &SshCryptoPolicy,
 ) -> Result<LiveCapture> {
     let (tx, rx) = mpsc::channel::<()>();
     let running = Arc::new(AtomicBool::new(false));
@@ -513,6 +520,7 @@ fn start_cli_worker(
     let device = device.clone();
     let profile = profile.clone();
     let secrets = secrets.clone();
+    let crypto = crypto.clone();
     let iface_s = iface.to_string();
     let bpf_s = bpf.to_string();
     let outfile2 = outfile.clone();
@@ -520,7 +528,7 @@ fn start_cli_worker(
     let fail2 = fail.clone();
     let worker = std::thread::spawn(move || {
         let res = cli_live_loop(
-            &device, &profile, &secrets, &iface_s, &bpf_s, &outfile2, rx, &running2,
+            &device, &profile, &secrets, &iface_s, &bpf_s, &outfile2, rx, &running2, &crypto,
         );
         if let Err(e) = &res {
             *fail2.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
@@ -640,8 +648,9 @@ fn cli_live_loop(
     outfile: &Path,
     rx: mpsc::Receiver<()>,
     running: &AtomicBool,
+    crypto: &SshCryptoPolicy,
 ) -> Result<()> {
-    let mut cli = CliSession::open(device, profile, secrets)?;
+    let mut cli = CliSession::open(device, profile, secrets, crypto)?;
     let kind = prepare_cli(&mut cli, device.vendor)?;
     let extra = if bpf.trim().is_empty() {
         String::new()

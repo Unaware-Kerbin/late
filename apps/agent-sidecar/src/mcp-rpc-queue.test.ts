@@ -37,4 +37,20 @@ describe("mcp rpc queue", () => {
     assert.equal(await chat, "ok");
     await assert.rejects(grant, /ENOENT/);
   });
+
+  it("skips a canceled queued call while preserving the rest of the queue", async () => {
+    const enqueue = createRpcQueue();
+    let finishCurrent!: () => void;
+    const current = enqueue(() => new Promise<void>((resolve) => { finishCurrent = resolve; }));
+    await Promise.resolve();
+    const controller = new AbortController();
+    const canceled = enqueue(async () => assert.fail("canceled call was dispatched"), controller.signal);
+    const rejected = assert.rejects(canceled, { name: "AbortError" });
+    const next = enqueue(async () => "next result");
+    controller.abort();
+    finishCurrent();
+    await current;
+    await rejected;
+    assert.equal(await next, "next result");
+  });
 });

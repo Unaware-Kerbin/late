@@ -377,6 +377,7 @@ async fn chat_completions(
     };
 
     let stream = req.stream.unwrap_or(false);
+    let include_usage = req.stream_options.is_some_and(|options| options.include_usage);
     let family = st.family;
     let mut eng = Arc::clone(&st.engine).lock_owned().await;
     let result = tokio::task::spawn_blocking(move || {
@@ -430,7 +431,7 @@ async fn chat_completions(
             if stream {
                 (
                     [(header::CONTENT_TYPE, "text/event-stream"), (header::CACHE_CONTROL, "no-cache")],
-                    openai::buffered_chat_events(&response),
+                    openai::buffered_chat_events(&response, include_usage),
                 )
                     .into_response()
             } else {

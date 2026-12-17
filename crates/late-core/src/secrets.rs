@@ -21,6 +21,10 @@ impl SecretStore {
         Self { paths }
     }
 
+    pub(crate) fn paths(&self) -> &LatePaths {
+        &self.paths
+    }
+
     pub fn set(&self, profile_id: &str, secret: &str) -> Result<()> {
         let mut vault = self.load_vault()?;
         vault

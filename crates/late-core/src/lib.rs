@@ -28,6 +28,7 @@ pub mod session;
 pub mod session_log;
 pub mod sftp;
 pub mod ssh;
+pub mod ssh_crypto;
 pub mod stage;
 pub mod types;
 pub mod weights;
