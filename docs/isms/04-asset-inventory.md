@@ -15,7 +15,7 @@ On Unix, secrets and tokens are mode 0600 and config/data dirs are 0700. Windows
 | late-daemon | software | repo `crates/late-daemon`, runtime on operator host | maintainers | confidential (holds secrets) |
 | agent sidecar | software | `apps/agent-sidecar` | maintainers | confidential (token, provider keys in memory) |
 | Electron UI | software | `apps/desktop` | maintainers | internal |
-| Electron IPC | control | `late:token`, `late:clipboard-read`, `late:clipboard-write`; Vite `/__late_token` in dev | maintainers | secret (token) / confidential (clipboard). Origin-checked in main; not audited |
+| Electron IPC | control | `late:token`, `late:clipboard-read`, `late:clipboard-write`; Tauri `late_token` | maintainers | secret (token) / confidential (clipboard). Origin-checked in main; not audited |
 | sidecar.token | secret | config dir `sidecar.token` | operator | secret |
 | secrets.json | secret | config dir `secrets.json` | operator | secret |
 | provider-keys.json | secret | config dir `provider-keys.json` | operator | secret |

@@ -2,6 +2,10 @@
 """Host-RAM refuse math for ov_worker (no OpenVINO import)."""
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import ov_worker
 
 from ov_worker import (
     HOST_RAM_VS_VRAM,
@@ -70,6 +74,23 @@ class HostRamTests(unittest.TestCase):
         from ov_worker import CONVERT_VAS_SLOP_BYTES
 
         self.assertGreaterEqual(CONVERT_VAS_SLOP_BYTES, 1024 * 1024 * 1024)
+
+
+class GpuProbeTests(unittest.TestCase):
+    def test_probe_uses_selected_device(self):
+        core = SimpleNamespace(available_devices=["GPU.0", "GPU.1"])
+        pci = (0, 3, 0, 0)
+        with (
+            patch.dict("sys.modules", {"openvino": SimpleNamespace(Core=lambda: core)}),
+            patch.object(ov_worker, "pick_gpu", return_value=("GPU.1", "Arc", pci)) as pick,
+            patch.object(ov_worker, "prove_discrete_vram", return_value=16 * 1024**3),
+            patch.object(ov_worker, "tiny_gpu_infer") as infer,
+            patch.object(ov_worker, "emit") as emit,
+        ):
+            ov_worker.op_probe({"pci": "0000:03:00.0"})
+        pick.assert_called_once_with(core, pci)
+        infer.assert_called_once_with(core, "GPU.1")
+        self.assertEqual(emit.call_args.args[0]["device"], "GPU.1")
 
 
 if __name__ == "__main__":

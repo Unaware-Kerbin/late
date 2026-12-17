@@ -346,9 +346,10 @@ export async function runMcpChat(opts: {
   let extra = "";
   let threadId = stored?.threadId || undefined;
   const cfg = await mcpSettingsFromDaemon();
+  const origins = restOriginsFromMcpUrl(target.mode === "http" ? target.url : cfg.url);
   const restCtx = {
-    token: readOrchestratorGuiToken(target.mode === "stdio" ? target.cwd : cfg.cwd),
-    origins: restOriginsFromMcpUrl(target.mode === "http" ? target.url : cfg.url),
+    token: readOrchestratorGuiToken(target.mode === "stdio" ? target.cwd : cfg.cwd, origins),
+    origins,
   };
   const pcapPaths = extractPcapPaths(operatorTurn);
   const granted: string[] = [];

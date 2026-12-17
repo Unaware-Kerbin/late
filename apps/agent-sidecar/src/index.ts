@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { cancelAll, cancelConversation, decide, listPending } from "./approvals.js";
+import { cancelAll, cancelConversation, decide, listPending, parseApprovalDecision } from "./approvals.js";
 import { resolveSidecarChatBackend } from "./chat-backend.js";
 import { runCursorChat } from "./cursor-loop.js";
 import { auditEvent, authorizeLocal, corsAllowOrigin, isLoopbackHostHeader } from "./local-auth.js";
@@ -27,7 +27,7 @@ import { callMcpTool, discoverLocalMcp, probeMcp, listMcpAgents, mcpTargetMeta }
 import { grantMcpAllowedDir, parseGrantDirPath } from "./mcp-grant-dir.js";
 import { runMcpChatOrFallback } from "./mcp-loop.js";
 import { mcpSafeErrorMessage } from "./mcp-chat-format.js";
-import { SIDECAR_PORT, type ApprovalDecision, type ChatMessage, type SseEvent } from "./types.js";
+import { SIDECAR_PORT, type ChatMessage, type SseEvent } from "./types.js";
 
 const runs = new Map<string, AbortController>();
 
@@ -77,10 +77,16 @@ const server = createServer(async (req, res) => {
     res.end();
     return;
   }
-  const url = new URL(req.url ?? "/", `http://127.0.0.1:${SIDECAR_PORT}`);
   try {
     if (!isLoopbackHostHeader(typeof req.headers.host === "string" ? req.headers.host : undefined)) {
       sendJson(res, req, 403, { error: "host not allowed" });
+      return;
+    }
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", `http://127.0.0.1:${SIDECAR_PORT}`);
+    } catch {
+      sendJson(res, req, 400, { error: "invalid request URL" });
       return;
     }
     if (req.method === "GET" && url.pathname === "/health") {
@@ -165,18 +171,13 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "POST" && url.pathname === "/approve") {
-      const body = (await readJson(req)) as ApprovalDecision;
-      if (!body?.proposalId) {
-        sendJson(res, req, 400, { error: "proposalId required" });
+      const body = parseApprovalDecision(await readJson(req));
+      if (!body) {
+        sendJson(res, req, 400, { error: "invalid approval decision" });
         return;
       }
-      const ok = decide({
-        proposalId: body.proposalId,
-        allow: Boolean(body.allow),
-        alwaysAllow: Boolean(body.alwaysAllow),
-        answer: body.answer,
-      });
-      auditEvent("approve", { ok, allow: Boolean(body.allow), alwaysAllow: Boolean(body.alwaysAllow) });
+      const ok = decide(body);
+      auditEvent("approve", { ok, allow: body.allow, alwaysAllow: body.alwaysAllow });
       sendJson(res, req, ok ? 200 : 404, { ok });
       return;
     }
@@ -241,6 +242,12 @@ const server = createServer(async (req, res) => {
       // Only supersede Approves for this conversation — concurrent chats keep their gates.
       cancelConversation(conversationId, "superseded by a new chat turn");
       runs.set(conversationId, ac);
+      res.once("close", () => {
+        if (res.writableEnded || runs.get(conversationId) !== ac) return;
+        runs.delete(conversationId);
+        ac.abort();
+        cancelConversation(conversationId, "chat disconnected");
+      });
 
       const origin = typeof req.headers.origin === "string" ? req.headers.origin : "";
       const sseHeaders: Record<string, string> = {
@@ -289,7 +296,7 @@ const server = createServer(async (req, res) => {
         const raw = err instanceof Error ? err.message : String(err);
         emit({ type: "error", message: mcpSafeErrorMessage(raw) });
       } finally {
-        runs.delete(conversationId);
+        if (runs.get(conversationId) === ac) runs.delete(conversationId);
         res.end();
       }
       return;

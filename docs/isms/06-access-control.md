@@ -2,7 +2,7 @@
 
 **Identities.** Late has no application user directory. The operator is the OS user who can read `sidecar.token` (Unix mode 0600; Windows uses default NTFS ACLs on the config/data dirs) in the platform config directory named `late`.
 
-**Authentication.** Privileged daemon `/rpc` and `/ws` and sidecar `/chat`, `/approve`, `/pending`, `/models`, `/stop` require the token. The UI WebSocket presents the token as the `late.<token>` subprotocol, not as a query string. Sidecar HTTP uses `X-Late-Token` or `Authorization: Bearer` only — not `?token=`. Host header must be loopback unless `LATE_INSECURE_BIND=1`. Daemon and sidecar `/health` are unauthenticated and return `{"ok":true}` only (sidecar does not include a daemon boolean). Dev Vite serves `/__late_token` to the UI origin only.
+**Authentication.** Privileged daemon `/rpc` and `/ws` and sidecar `/chat`, `/approve`, `/pending`, `/models`, `/stop` require the token. The UI WebSocket presents the token as the `late.<token>` subprotocol, not as a query string. Sidecar HTTP uses `X-Late-Token` or `Authorization: Bearer` only — not `?token=`. Host header must be loopback unless `LATE_INSECURE_BIND=1`. Daemon and sidecar `/health` are unauthenticated and return `{"ok":true}` only (sidecar does not include a daemon boolean). Desktop shells read the token through native IPC. Browser development uses an operator-provided token.
 
 **IPC.** Electron `late:token` / clipboard channels require a live `senderFrame` URL equal to the packaged `dist/index.html` (or the Vite origin in unpackaged). Missing frames are denied. Clipboard write and read are capped at 2 MB. Clipboard is not audited.
 

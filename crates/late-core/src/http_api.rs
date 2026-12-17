@@ -34,12 +34,12 @@ pub fn method_allowed_for_agent(method: &str, controller: ApiController) -> bool
 }
 
 pub fn host_pinned(request_url: &str, base: &str) -> bool {
-    fn host_of(u: &str) -> Option<String> {
+    fn http_origin(u: &str) -> Option<reqwest::Url> {
         let u = reqwest::Url::parse(u).ok()?;
-        Some(format!("{}:{}", u.host_str()?, u.port_or_known_default()?))
+        matches!(u.scheme(), "http" | "https").then_some(u)
     }
-    match (host_of(request_url), host_of(base)) {
-        (Some(a), Some(b)) => a == b,
+    match (http_origin(request_url), http_origin(base)) {
+        (Some(a), Some(b)) => a.origin() == b.origin(),
         _ => false,
     }
 }
@@ -189,6 +189,10 @@ mod tests {
             "https://ctrl.example"
         ));
         assert!(!host_pinned("not-a-url", "https://ctrl.example"));
+        assert!(!host_pinned(
+            "http://ctrl.example:8443/api/v1/status",
+            "https://ctrl.example:8443"
+        ));
     }
 }
 

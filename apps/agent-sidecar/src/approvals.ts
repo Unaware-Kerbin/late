@@ -60,6 +60,15 @@ export function listPending(): PendingApproval[] {
   return [...waiters.values()].map((w) => w.pending);
 }
 
+export function parseApprovalDecision(value: unknown): ApprovalDecision | null {
+  if (!value || typeof value !== "object") return null;
+  const { proposalId, allow, alwaysAllow, answer } = value as Record<string, unknown>;
+  if (typeof proposalId !== "string" || !proposalId.trim() || typeof allow !== "boolean") return null;
+  if (alwaysAllow !== undefined && typeof alwaysAllow !== "boolean") return null;
+  if (answer !== undefined && typeof answer !== "string") return null;
+  return { proposalId, allow, alwaysAllow: allow && alwaysAllow === true, answer };
+}
+
 export function decide(decision: ApprovalDecision): boolean {
   const w = waiters.get(decision.proposalId);
   if (!w) return false;

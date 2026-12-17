@@ -4,7 +4,7 @@ import { Sidebar } from "./Sidebar";
 import { Workspace } from "./Workspace";
 import { decodeShellDrag, draggingShell, endShellDrag, isAgentStacked, SHELL_DND, type ShellPaneId } from "../shell";
 import { onShellDragEnd, onShellDragStart } from "../shellDnD";
-import { dropShellPane, setChatHeight, setShellWidth, useApp } from "../store";
+import { dropShellPane, setChatHeight, setShellWidth, setState, useApp } from "../store";
 
 const ChatPane = lazy(() => import("./ChatPane").then((m) => ({ default: m.ChatPane })));
 
@@ -17,7 +17,7 @@ function AgentSlot() {
 }
 
 export function ShellLayout() {
-  const [clabOpen, setClabOpen] = useState(false);
+  const clabOpen = useApp((s) => s.clabOpen);
   const chatOpen = useApp((s) => s.chatOpen);
   const layout = useApp((s) => s.layout);
   const order = useApp((s) => s.shellOrder);
@@ -57,7 +57,7 @@ export function ShellLayout() {
         <Fragment key={id}>
           {i > 0 && <ShellGutter axis="x" left={slots[i - 1]} right={id} />}
           <div {...bindSlot(id)} style={slotStyle(id, sideW, chatW, false)}>
-            {id === "side" && <Sidebar onOpenContainerlab={() => setClabOpen(true)} />}
+            {id === "side" && <Sidebar onOpenContainerlab={() => setState({ clabOpen: true })} />}
             {id === "main" && (
               <>
                 <div
@@ -70,7 +70,7 @@ export function ShellLayout() {
                 />
                 <div className="terminal-slot">
                   <Workspace />
-                  {clabOpen && <ClabScreen onClose={() => setClabOpen(false)} />}
+                  {clabOpen && <ClabScreen onClose={() => setState({ clabOpen: false })} />}
                 </div>
               </>
             )}

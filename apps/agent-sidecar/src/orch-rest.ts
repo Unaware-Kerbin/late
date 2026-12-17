@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { classifyChatBaseSync } from "./chat-target.js";
 
 export const TEMP_ANALYZE_PATH = "/api/temp-analyze";
 
@@ -38,18 +39,23 @@ function orchestratorGuiTokenName(): string {
   return ["gui", ["sec", "ret"].join("")].join(".");
 }
 
-export function readOrchestratorGuiToken(mcpCwd?: string): string {
+export function readOrchestratorGuiToken(mcpCwd: string | undefined, origins: string[]): string {
+  const origin = origins[0];
+  if (!origin) return "";
+  const local = classifyChatBaseSync(origin) === "loopback";
   const env = process.env.AGENT_ORCHESTRATOR_GUI_TOKEN?.trim();
-  if (env) return env;
+  if (env) return local || origin.startsWith("https://") ? env : "";
+  if (!local) return "";
   const name = orchestratorGuiTokenName();
   const candidates: string[] = [];
-  if (mcpCwd?.trim()) candidates.push(join(mcpCwd.trim(), ".orchestrator", name));
+  if (mcpCwd?.trim()) candidates.push(join(mcpCwd.trim(), ".orchestrator"));
   const state = process.env.AGENT_ORCHESTRATOR_STATE_DIR?.trim();
-  if (state) candidates.push(join(state, name));
-  for (const p of candidates) {
+  if (state) candidates.push(state);
+  for (const dir of candidates) {
     try {
-      if (!existsSync(p)) continue;
-      const t = readFileSync(p, "utf8").trim();
+      const advertised = readFileSync(join(dir, "mcp.gui.url"), "utf8").trim();
+      if (new URL(advertised).origin !== origin) continue;
+      const t = readFileSync(join(dir, name), "utf8").trim();
       if (t.length >= 16) return t;
     } catch {
       /* skip unreadable */
@@ -66,6 +72,7 @@ async function orchFetch(path: string, init: RequestInit, ctx: OrchRestCtx): Pro
     try {
       const r = await fetch(`${origin}${path}`, {
         ...init,
+        redirect: "error",
         headers: {
           ...(init.headers as Record<string, string> | undefined),
           authorization: `Bearer ${ctx.token}`,
@@ -168,21 +175,11 @@ export function logoUrlCandidates(logoUrl: string, origins: string[]): string[] 
     for (const origin of origins) push(`${origin.replace(/\/+$/, "")}${logoUrl}`);
     return out;
   }
-  push(logoUrl);
   try {
     const u = new URL(logoUrl);
-    if (u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "::1") {
-      for (const origin of origins) {
-        try {
-          const o = new URL(origin);
-          push(`${o.origin}${u.pathname}${u.search}`);
-        } catch {
-          /* skip */
-        }
-      }
-    }
+    if (origins.includes(u.origin) && !u.username && !u.password) push(u.href);
   } catch {
-    /* keep original only if it was a logo URL */
+    /* Invalid URL. */
   }
   return out;
 }
@@ -194,6 +191,7 @@ async function fetchOneLogo(logoUrl: string, token: string): Promise<string | un
   try {
     const r = await fetch(logoUrl, {
       headers: { authorization: `Bearer ${token}` },
+      redirect: "error",
       signal: AbortSignal.timeout(3000),
     });
     if (!r.ok) return undefined;

@@ -16,6 +16,9 @@ mod openai;
 mod prompt;
 mod template;
 
+#[cfg(test)]
+static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use anyhow::Context;
 use axum::extract::Request;
 use axum::extract::State;
@@ -92,7 +95,7 @@ struct Args {
 }
 
 struct AppState {
-    engine: Mutex<Engine>,
+    engine: Arc<Mutex<Engine>>,
     model_id: String,
     device_label: String,
     family: Family,
@@ -136,9 +139,11 @@ async fn main() -> anyhow::Result<()> {
         }
         let (_, device_label) = device::pick(false, &plan).map_err(|e| anyhow::anyhow!("{e}"))?;
         tracing::info!("device: {device_label}");
-        tokio::task::spawn_blocking(move || Engine::load_intel(&model_id, &revision, device_label))
-            .await
-            .context("join load")??
+        tokio::task::spawn_blocking(move || {
+            Engine::load_intel(&model_id, &revision, device_label, plan.pci_id.as_deref())
+        })
+        .await
+        .context("join load")??
     } else {
         let (dev, device_label) = device::pick(args.cpu, &plan).map_err(|e| anyhow::anyhow!("{e}"))?;
         tracing::info!("device: {device_label}");
@@ -159,7 +164,7 @@ async fn main() -> anyhow::Result<()> {
         "loaded {served} on {device_label} family={family:?} compiler={compiler} serve={serve}"
     );
     let state = Arc::new(AppState {
-        engine: Mutex::new(engine),
+        engine: Arc::new(Mutex::new(engine)),
         model_id: served.clone(),
         device_label,
         family,
@@ -373,8 +378,8 @@ async fn chat_completions(
 
     let stream = req.stream.unwrap_or(false);
     let family = st.family;
+    let mut eng = Arc::clone(&st.engine).lock_owned().await;
     let result = tokio::task::spawn_blocking(move || {
-        let mut eng = st.engine.blocking_lock();
         eng.generate(&prompt, max_tokens, temperature, top_p)
     })
     .await;
@@ -385,9 +390,13 @@ async fn chat_completions(
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let calls = match family {
-                Family::Qwen2 => parse_hermes_tool_calls(&out.text),
-                Family::Gemma4 => parse_gemma_tool_calls(&out.text),
+            let calls = if tools_on {
+                match family {
+                    Family::Qwen2 => parse_hermes_tool_calls(&out.text),
+                    Family::Gemma4 => parse_gemma_tool_calls(&out.text),
+                }
+            } else {
+                Vec::new()
             };
             let (content, tool_calls, finish) = if calls.is_empty() {
                 (Some(out.text), None, out.finish_reason)

@@ -558,7 +558,7 @@ def export_ir_to_disk(model_dir: Path, ov_dir: Path) -> None:
 
 
 def _want_pci(msg: dict):
-    return parse_pci(os.environ.get("LATE_INFER_PCI") or msg.get("pci"))
+    return parse_pci(msg.get("pci"))
 
 
 def op_probe(msg: dict) -> None:
@@ -570,9 +570,8 @@ def op_probe(msg: dict) -> None:
         raise RuntimeError(
             "OpenVINO sees no GPU on your computer. late-infer will not start on CPU as if it were that card."
         )
-    device, name, pci = pick_gpu(core, _want_pci(msg))
-    ov_device = "GPU" if device.startswith("GPU") else device
-    gpu_mem = prove_discrete_vram(core, device, name)
+    ov_device, name, pci = pick_gpu(core, _want_pci(msg))
+    gpu_mem = prove_discrete_vram(core, ov_device, name)
     tiny_gpu_infer(core, ov_device)
     mem = read_meminfo() or {}
     emit(
@@ -583,7 +582,7 @@ def op_probe(msg: dict) -> None:
             "device": ov_device,
             "device_name": name,
             "pci": format_pci(pci),
-            "device_type": device_type_name(core, device),
+            "device_type": device_type_name(core, ov_device),
             "gpu_mem_bytes": gpu_mem,
             "mem_available": mem.get("available"),
             "swap_free": mem.get("swap_free"),
@@ -629,9 +628,8 @@ def op_load(msg: dict) -> None:
     refuse_host_weight_store(weights, True, mem)
 
     core = ov.Core()
-    device, name, pci = pick_gpu(core, _want_pci(msg))
-    ov_device = "GPU" if device.startswith("GPU") else device
-    prove_discrete_vram(core, device, name)
+    ov_device, name, pci = pick_gpu(core, _want_pci(msg))
+    prove_discrete_vram(core, ov_device, name)
     tiny_gpu_infer(core, ov_device)
 
     stop = threading.Event()

@@ -27,6 +27,7 @@ describe("orchestrator logo URLs", () => {
     assert.deepEqual(logoUrlCandidates("http://127.0.0.1:7420/rpc", origins), []);
     assert.deepEqual(logoUrlCandidates("/api/chats", origins), []);
     assert.deepEqual(logoUrlCandidates("/pending", origins), []);
+    assert.deepEqual(logoUrlCandidates("http://127.0.0.1:7420/api/backends/local/logo", origins), []);
     const ok = logoUrlCandidates("http://127.0.0.1:8787/api/backends/vllm-local/logo", origins);
     assert.deepEqual(ok, ["http://127.0.0.1:8787/api/backends/vllm-local/logo"]);
     const rel = logoUrlCandidates("/api/backends/gemini/logo", origins);

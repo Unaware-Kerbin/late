@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { clipboardRead, clipboardWrite } from "../lib/clipboard";
 import { rpc } from "../lib/rpc";
 import { appendWritePending } from "../lib/termWritePump";
-import { bumpTermFont, reconnectPane, resizeSession, sendBreak, sendInput, setState, useApp } from "../store";
+import { bumpTermFont, getState, reconnectPane, resizeSession, sendBreak, sendInput, setState, useApp } from "../store";
 import { StreamHighlighter } from "../termHighlight";
 import type { PaneState } from "../types";
 
@@ -195,6 +195,7 @@ export function TerminalPane({ pane, visible = true }: { pane: PaneState; visibl
     window.addEventListener("resize", fitSoon);
 
     const onKey = (e: KeyboardEvent) => {
+      if (getState().clabOpen) return;
       const p = paneRef.current;
       if (p.kind === "serial" && p.session && e.ctrlKey && (e.key === "Pause" || e.key === "Break")) {
         e.preventDefault();

@@ -22,7 +22,7 @@ Short clips already in the tree (same takes as the animated stills): [overview](
 
 ## What’s in the installer
 
-The installer includes the shared `late-infer` binary, Ollama, and llama-server. The usual Local chat is **Late** (`late-infer` on this computer, `127.0.0.1:8010`). **Weights do not** come in the installer — click **Start** (compiles a Hub snapshot for your computer; can take minutes) or **Pull** / **Download** for Ollama / llama.cpp. vLLM is optional Docker. Start / Stop stay on **your computer** (loopback). **Add server** does not replace **Local**.
+The installer includes Ollama, llama-server, and the standalone `late-infer` executable. Choose **Ollama** or **llama.cpp** in the Agent pane to start a local server and pull or download model weights. vLLM is available with Docker. For standalone Qwen and Gemma 4 serving through Agent Orchestrator, see [Local inference](#local-inference).
 
 | What you get | Picture |
 |---|---|
@@ -43,8 +43,8 @@ sequenceDiagram
   actor You
   participant Late
   participant Local as Local 127.0.0.1
-  You->>Late: Agent → Late → Local → Start
-  Late->>Local: late-infer
+  You->>Late: Agent → Ollama → Local → Start
+  Late->>Local: ollama serve
   You->>Late: Send
   Late-->>You: propose a command
   You->>Late: Approve
@@ -101,7 +101,7 @@ On Linux, `./late --install` puts Late in the app menu. After that you can searc
 | `git: command not found` | Install Git. Open a new terminal. |
 | `npm: command not found` | Install Node.js 22. Open a new terminal. |
 | `cargo: command not found` | Finish the Rust install. Open a new terminal. |
-| It builds, but no window | On Linux/macOS look at `/tmp/late-electron.log`, or open the address printed in the terminal. |
+| It builds, but no window | On Linux check `electron.log` in `${XDG_STATE_HOME:-~/.local/state}/late`. |
 
 ## After it opens
 
@@ -118,7 +118,7 @@ All of this stays on loopback. Cloud AI is Cursor and public internet APIs only.
 
 | Do this | How | Picture |
 |---|---|---|
-| Chat | Right-hand **Agent** pane. Pick Late / Ollama / llama.cpp / vLLM / MCP. **Local** = this computer. Type, **Send**. | ![Helper backends on your computer](docs/assets/late-helper-backends.webp) |
+| Chat | Right-hand **Agent** pane. Pick Ollama / llama.cpp / vLLM / MCP. **Local** = this computer. Type, **Send**. | ![Helper backends on your computer](docs/assets/late-helper-backends.webp) |
 | Approve device CLI | The helper *suggests*. You click **Approve**. Enter does not send. Linux has no always-allow. | ![Approve a proposed command](docs/assets/late-approve.webp) |
 | MCP as Agent | Late is the **MCP client**. Start [Agent Orchestrator](https://github.com/Unaware-Kerbin/agent-orchestrator), click **Copy MCP URL** (Streamable HTTP, e.g. `http://127.0.0.1:8787/mcp` — same port as that program’s web UI). In Late: Agent → **MCP** → paste that URL. Empty URL = read `mcp.gui.url`. Send is one `chat_send`. Extra `start_*` wait for **Approve**. Do **not** register Late (or that `/mcp` URL) inside Cursor `mcpServers`. | ![MCP wrap BEGIN and END](docs/assets/late-mcp-wrap.webp) |
 | Use all GPUs | Local Start only. Default on when this computer has more than one GPU. Uncheck to stay on one card. Ollama already uses every GPU it sees. | ![Use all GPUs on your computer](docs/assets/late-gpus.webp) |
@@ -132,9 +132,9 @@ The helper is the chat pane on the right. It can *suggest* commands. You still c
 
 Think of it as a brain in a box. You pick which box.
 
-**This computer.** In the Agent pane, pick **Late**. The next menu says **Local**. That means the box on *this* desk. Click **Start** — Late compiles a Hub snapshot for your computer into `~/.local/share/late/compiled/` (can take minutes). Many Instruct LLMs work; not every Hub repo. Compiler is **MLC-LLM** when `mlc_llm` is on PATH. **Qwen2** and **Gemma 4** still serve via Candle until then. Weights are not in the installer. Default Hub id: `Qwen/Qwen2.5-0.5B-Instruct` (small; 0.5B is weak at tools — try `Qwen/Qwen2.5-1.5B-Instruct`). Loopback `127.0.0.1:8010`. From source: `cargo run -p late-infer --release` if Start cannot find the binary. **Ollama**, **llama.cpp**, and **vLLM** stay in the same menu as optional engines. Ollama and llama.cpp still come with the app. vLLM Start needs Docker (optional). If this computer has more than one GPU, **Use all GPUs on this computer** is on by default for those engines (uncheck to use one card). Ollama already uses every GPU it sees. Late does not start inference on another host.
+**This computer.** Choose **Ollama**, **llama.cpp**, or **vLLM** in the Agent pane and keep **Local** selected. Use the engine’s **Start** control and **Pull** or **Download** the model weights. vLLM Start requires Docker. Ollama uses all visible GPUs. Use the **Use all GPUs on this computer** setting to control GPU selection for supported engines.
 
-**Another computer at home or in the lab.** You start the brain on *that* machine yourself (SSH into it if you want). Then in Late: same engine (Late / vLLM / llama.cpp / Ollama) → open the menu under **Local** → **Add server**. Type the address, like `http://10.0.0.12:8010/v1`. Click **Check**, then **Save**. Next time that address is a row in the menu. Click **Local** to come home. Late will not press the power button on the other box for you.
+**Another computer at home or in the lab.** You start the brain on *that* machine yourself (SSH into it if you want). Then in Late: same engine (vLLM / llama.cpp / Ollama) → open the menu under **Local** → **Add server**. Type the address, like `http://10.0.0.12:8010/v1`. Click **Check**, then **Save**. Next time that address is a row in the menu. Click **Local** to come home. Late will not press the power button on the other box for you.
 
 That other box is still *your* network. Leave **Cloud AI** off. You do not need the internet.
 
@@ -144,7 +144,7 @@ That other box is still *your* network. Leave **Cloud AI** off. You do not need 
 
 If the box asks for a secret, Settings → API keys → **Custom OpenAI-compatible** (or Anthropic / Gemini / Azure). The helper still has to speak the usual chat HTTP (`/v1` for Late, vLLM, Ollama, llama.cpp). A weird custom protocol needs something like LiteLLM in front. Details for developers are below.
 
-**MCP as the agent (Late is the client).** Optional. A free open-source MCP **server** is [Agent Orchestrator](https://github.com/Unaware-Kerbin/agent-orchestrator) (localhost GUI that also serves Streamable HTTP `/mcp`). Start it in that repo (`npm run gui`). In Orchestrator click **Copy MCP URL**; in Late pick **MCP** and paste it (Streamable HTTP, e.g. `http://127.0.0.1:8787/mcp` — **same port as its web UI**, not always 8787/8790). The HTML page is not MCP. Or leave the address empty: Late looks for the URL that program wrote (`mcp.gui.url`). Chat stays on MCP; it does not fall back to Late’s local late-infer. Late still waits for **Approve**. Late will not start that program and will not send API keys into it. Any Streamable HTTP `/mcp` server works the same way. Late still chats when MCP is off.
+**MCP as the agent (Late is the client).** Optional. A free open-source MCP **server** is [Agent Orchestrator](https://github.com/Unaware-Kerbin/agent-orchestrator) (localhost GUI that also serves Streamable HTTP `/mcp`). Start it in that repo (`npm run gui`). In Orchestrator click **Copy MCP URL**; in Late pick **MCP** and paste it (Streamable HTTP, e.g. `http://127.0.0.1:8787/mcp` — **same port as its web UI**, not always 8787/8790). The HTML page is not MCP. Or leave the address empty: Late looks for the URL that program wrote (`mcp.gui.url`). Chat stays on MCP. Late still waits for **Approve**. Late will not start that program and will not send API keys into it. Any Streamable HTTP `/mcp` server works the same way. Late still chats when MCP is off.
 
 **Do not** put Late (or that Orchestrator `/mcp` URL) into Cursor `mcpServers` for this path — that skips Late Approve. Paste **Copy MCP URL** into Late Agent=MCP field instead.
 
@@ -158,7 +158,7 @@ Device scrollback is wrapped as **BEGIN UNTRUSTED DEVICE OUTPUT** … **END UNTR
 
 Open **Tools → Containerlab** in Late. Enter the lab host, the SSH user for that host, and the device user. Late uses your SSH key or agent to reach the lab host. If the devices need a password, enter it and select **Save device password on this computer** only if you want Late to remember it.
 
-Click **Refresh** to discover running nodes with management addresses. Select the nodes you want and click **Connect**. Late opens their SSH sessions in tabs in the current window, keeps existing tabs open, and saves the connections under **Sessions → Containerlab**. If a connection fails or you cancel it, Late stops opening the remaining selected nodes.
+Click **Refresh** to discover running nodes with management addresses. Select the nodes you want and click **Connect**. Late opens their SSH sessions in tabs in the current window, keeps existing tabs open, and saves the connections under **Sessions → Containerlab**. Cancel stops the remaining batch. SSH login messages appear in the terminal tab.
 
 For **RDP** or **VNC**, select one node and click the corresponding button.
 
@@ -314,6 +314,8 @@ npm run dev:ui
 npm run dev:sidecar
 ```
 
+Electron and Tauri read the local daemon token through their native bridges. To use the dev UI in a browser, copy your daemon’s `sidecar.token` from the Late config directory (`~/.config/late` on a default Linux install). Open `http://127.0.0.1:5173/#late-token=YOUR_TOKEN` in your local browser. The UI removes the fragment and keeps the token for that browser tab.
+
 UI talks to the daemon at `http://127.0.0.1:7420` (`GET /health`, `WS /ws` JSON-RPC). Connection errors surface in the status bar and toasts — the views are wired even if the daemon is still catching up.
 
 Agent chat talks to the sidecar at `http://127.0.0.1:7430` (`GET /health` returns `{"ok":true}` only — it does not include a daemon boolean; `POST /chat`, `GET /models`, `POST /probe`, `GET /pending`, `POST /approve`, `POST /stop`). Privileged sidecar routes take the token from `X-Late-Token` or `Authorization: Bearer` (not a `?token=` query string). vLLM: `http://127.0.0.1:8000/v1` (Agent **Local**) or one saved LAN URL (**Add server**). llama.cpp: `http://127.0.0.1:8080/v1`. Ollama: `http://127.0.0.1:11434/v1`. Cursor: `@cursor/sdk` with `tools: ["mcp"]` and Late `local.customTools` (including `propose_staged_artifact`, plus optional `mcp_*` when Settings **MCP** is on). `mcpServers` stays empty so those tools still go through Late Approve. Cursor chat is only after Settings **Cloud AI** is on. Public internet OpenAI-compatible URLs also need Cloud AI. Private RFC1918 / `.internal` URLs do not. Native Anthropic / Gemini / Azure adapters use the same private-vs-cloud gate. If the SDK import fails, the sidecar returns a clear error. vLLM Start/Download stay on the vLLM backend (Intel compose gate, loopback URL only). llama.cpp Download/Start and Ollama Pull are in the Agent pane when those backends are selected and the URL is this computer. Late does not SSH-start a remote vLLM. Optional MCP is a chat backend (Agent **MCP**, then This computer or an HTTP `/mcp` URL). One free open-source server is [Agent Orchestrator](https://github.com/Unaware-Kerbin/agent-orchestrator). Paste the printed URL (same port as that program’s web UI) or leave it empty so the sidecar can read the advertised `mcp.gui.url`. Agent=MCP does not fall back to Late vLLM on `:8000`. Extra `mcp_*` tools still work on other backends. `POST /probe` kind `mcp` works for both. Late does not start remote MCP.
@@ -357,7 +359,7 @@ npm install
 
 Artifacts land in `apps/desktop/release/`.
 
-### Local inference (any GPU)
+### Local inference
 
 Late packs `late-infer`, Ollama, and llama-server (Vulkan/Metal) into native installers. It does not bundle CUDA, ROCm, oneAPI, vLLM images, or model weights. vLLM Start needs Docker so it can pull on first use. The agent talks to a local server on loopback. NVIDIA, AMD, and Intel are all fine if the server you run uses that GPU.
 
@@ -365,18 +367,25 @@ See `docker/README.md` for the full matrix. Short version:
 
 | Agent pane | Default URL | Typical runtime |
 |---|---|---|
-| Late | `http://127.0.0.1:8010/v1` | `late-infer` on this computer (Start in the Agent pane) |
+| MCP through Agent Orchestrator | `http://127.0.0.1:8010/v1` | Standalone `late-infer` configured in Agent Orchestrator |
 | Ollama | `http://127.0.0.1:11434/v1` | Bundled `ollama serve` (Pull from the Agent pane) |
 | llama.cpp | `http://127.0.0.1:8080/v1` | Bundled `llama-server` (Vulkan/Metal) |
 | vLLM | `http://127.0.0.1:8000/v1` | Docker image pull on first Start (optional) |
 
-**Late inference.** Agent → **Late** → **Local** → **Start** on your computer. That runs `late-infer` on loopback `127.0.0.1:8010`. First Start compiles a Hub snapshot into `~/.local/share/late/compiled/` (can take minutes). Many Instruct LLMs work; not every Hub repo. Compiler is **MLC-LLM** when `mlc_llm` is on PATH; **Qwen2** / **Gemma 4** still serve via Candle (NVIDIA/CUDA or Metal) or **OpenVINO GenAI** when the idle GPU on your computer is Intel. Default Hub id [`Qwen/Qwen2.5-0.5B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). OpenAI `tools` / `tool_choice`. Ollama / llama.cpp / vLLM stay optional. Weights stay out of the installer. CUDA/Metal optional crate features. Intel Start needs OpenVINO GenAI on your computer (`~/.local/share/late/intel-ov`); CPU is not that card. Loopback only — Late does not start inference on another host.
+**Standalone Late inference.** Run `late-infer` on the machine with the model. It serves a loopback OpenAI-compatible API on port 8010 and defaults to [Qwen/Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). On Intel GPUs, install OpenVINO GenAI in the `intel-ov` environment, then compile and serve the same model and revision:
+
+```bash
+LATE_INFER_ACCEL=intel late-infer --compile-only --model Qwen/Qwen2.5-0.5B-Instruct
+LATE_INFER_ACCEL=intel late-infer --model Qwen/Qwen2.5-0.5B-Instruct
+```
+
+Recompile existing OpenVINO exports once to populate the cache for the resolved model revision.
 
 **Packaged engine.** The `late-infer` executable is in the installer's `resources/bin` directory. Agent Orchestrator can use a running instance at `http://127.0.0.1:8010/v1` and expose chat to Late over MCP.
 
 **GPU validation.** Late inference has been tested on Intel GPUs only. On an Intel Arc Pro B70, OpenVINO GenAI served Qwen3 4B Instruct from a single-model export and Gemma 4 E2B Instruct from a split export. Both answered through Agent Orchestrator's MCP path. NVIDIA/CUDA and AMD/ROCm have not been hardware-tested for Late inference. AMD GPU serving is not implemented in `late-infer`. Requests for OpenAI-style server-sent events receive the completed reply once generation finishes.
 
-From this repo if Start cannot find the binary:
+To run from source:
 
 ```bash
 cargo run -p late-infer --release
@@ -384,7 +393,7 @@ cargo run -p late-infer --release
 curl -s http://127.0.0.1:8010/v1/models
 ```
 
-Weights land in `~/.local/share/late/hf` (or `HF_HOME` / `LATE_HF_HOME`). Do not click vLLM **Start** for this engine — that still starts Docker vLLM.
+Weights land in `~/.local/share/late/hf` (or `HF_HOME` / `LATE_HF_HOME`).
 
 `docker/compose.yml` is an **optional Intel XPU** vLLM example only. NVIDIA/AMD users should not start from that file.
 

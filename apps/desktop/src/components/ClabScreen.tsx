@@ -33,7 +33,7 @@ export function ClabScreen({ onClose }: { onClose: () => void }) {
   const [nodes, setNodes] = useState<NodeRow[]>([]);
   const [picked, setPicked] = useState<string[]>([]);
   const [desks, setDesks] = useState<Desk[]>([]);
-  const [busy, setBusy] = useState("");
+  const [busy, setBusy] = useState("Loading Containerlab settings…");
   const [note, setNote] = useState("");
 
   useEffect(() => {
@@ -47,15 +47,24 @@ export function ClabScreen({ onClose }: { onClose: () => void }) {
         setDesks(Array.isArray(listed) ? listed : []);
       } catch (err) {
         setNote(errText(err));
+      } finally {
+        setBusy("");
       }
     })();
   }, []);
+
+  function clearDiscovery() {
+    setNodes([]);
+    setPicked([]);
+  }
 
   function toggle(long: string) {
     setPicked((cur) => (cur.includes(long) ? cur.filter((id) => id !== long) : [...cur, long]));
   }
 
   async function refresh() {
+    if (busy) return;
+    clearDiscovery();
     setBusy("Looking for running nodes…");
     setNote("");
     try {
@@ -172,11 +181,17 @@ export function ClabScreen({ onClose }: { onClose: () => void }) {
       >
         <label>
           Lab host
-          <input value={host} onChange={(e) => setHost(e.target.value)} autoComplete="off" />
+          <input value={host} disabled={Boolean(busy)} onChange={(e) => {
+            setHost(e.target.value);
+            clearDiscovery();
+          }} autoComplete="off" />
         </label>
         <label>
           SSH user
-          <input value={sshUser} onChange={(e) => setSshUser(e.target.value)} autoComplete="off" />
+          <input value={sshUser} disabled={Boolean(busy)} onChange={(e) => {
+            setSshUser(e.target.value);
+            clearDiscovery();
+          }} autoComplete="off" />
         </label>
         <label>
           Device user
@@ -215,8 +230,7 @@ export function ClabScreen({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </form>
-      {busy ? <p className="clab-note">{busy}</p> : null}
-      {note ? <p className="clab-note">{note}</p> : null}
+      <p className="clab-note" role="status" hidden={!busy && !note}>{busy || note}</p>
       <ul className="clab-nodes">
         {nodes.map((n) => (
           <li key={n.long}>

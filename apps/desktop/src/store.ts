@@ -98,6 +98,7 @@ export type AppState = {
   authOpen: boolean;
   deviceEditor: Device | null;
   chatOpen: boolean;
+  clabOpen: boolean;
   agentSeed: { text: string; autoSend?: boolean } | null;
   toasts: Toast[];
   collections: CommandCollection[];
@@ -146,6 +147,7 @@ function bootstrap(): AppState {
     connectFailed: null,
     connectProgress: null,
     connectPrompt: null,
+    clabOpen: false,
     approval: null,
     paletteOpen: false,
     importOpen: false,
@@ -695,6 +697,7 @@ function attachSession(
   setState((s) => ({
     ...s,
     hostKey: null,
+    clabOpen: false,
     connectFailed: null,
     connectProgress: null,
     panes: {
@@ -758,7 +761,7 @@ export async function openSession(
     setState({ connectFailed: null });
   }
   try {
-    const info = await rpc.call<SessionInfo>(
+    const result = await rpc.call<SessionInfo>(
       "session.open",
       {
         deviceId: device?.id,
@@ -792,6 +795,7 @@ export async function openSession(
       },
       { timeoutMs: 28_000, signal: ac.signal },
     );
+    const info = coerceSession(result);
     if (epoch !== connectEpoch) {
       void rpc.call("session.close", { sessionId: info.id, session_id: info.id }).catch(() => undefined);
       return;
@@ -802,7 +806,8 @@ export async function openSession(
     void refreshAll();
     return true;
   } catch (err) {
-    if (epoch !== connectEpoch || isCancelled(err)) {
+    if (epoch !== connectEpoch) return;
+    if (isCancelled(err)) {
       setState({ connectProgress: null });
       return;
     }
@@ -965,10 +970,10 @@ export async function reconnectPane(paneId: string) {
   if (reconnectingSessions.has(oldId)) return;
   reconnectingSessions.add(oldId);
   try {
-    const info = await rpc.call<SessionInfo>("session.reconnect", {
+    const info = coerceSession(await rpc.call<SessionInfo>("session.reconnect", {
       sessionId: oldId,
       session_id: oldId,
-    });
+    }));
     setState((s) => ({
       ...s,
       panes: {
@@ -1346,6 +1351,7 @@ function newTabPane(title: string): string {
   const tab: TabState = { id: newId(), title, tree: { type: "leaf", paneId: pane.id } };
   setState((s) => ({
     ...s,
+    clabOpen: false,
     tabs: [...s.tabs, tab],
     panes: { ...s.panes, [pane.id]: pane },
     activeTabId: tab.id,
@@ -1359,6 +1365,7 @@ export function activateTab(id: string) {
   if (!tab) return;
   setState((s) => ({
     activeTabId: id,
+    clabOpen: false,
     focusedPaneId: treeHasPane(tab.tree, s.focusedPaneId) ? s.focusedPaneId : firstPaneId(tab.tree),
   }));
 }
@@ -1575,6 +1582,7 @@ export function splitFocused(
     return {
       ...s,
       panes,
+      clabOpen: false,
       tabs: s.tabs
         .filter((t) => t.id !== other?.id)
         .map((t) => (t.id === tab.id ? { ...t, tree, title } : t)),
@@ -1586,6 +1594,7 @@ export function splitFocused(
 }
 
 export function openPcapPane() {
+  setState({ clabOpen: false });
   const focus = state.focusedPaneId;
   const cur = focus ? state.panes[focus] : undefined;
   // Never split or replace a live terminal — WebGL xterm goes black on that layout change.
@@ -1635,6 +1644,7 @@ export function newStageDraft() {
 }
 
 function revealStagePane(opts: StagePaneOpen & { clear?: boolean }) {
+  setState({ clabOpen: false });
   const existing = Object.values(state.panes).find((p) => p.kind === "stage");
   const remount = stagingSeedRemounts(opts);
   const patch = (base: PaneState): PaneState => ({

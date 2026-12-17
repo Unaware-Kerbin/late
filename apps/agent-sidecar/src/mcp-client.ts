@@ -179,7 +179,10 @@ const enqueueMcpRpc = createRpcQueue();
 
 async function rpcLive(live: Live, method: string, params?: unknown, timeoutMs = 8000): Promise<unknown> {
   return enqueueMcpRpc(async () => {
-    if (live.kind === "http") return mcpHttpRpc(live.sess, method, params, timeoutMs);
+    if (live.kind === "http") {
+      await assertMcpHttp(live.sess.url, await loadSettings());
+      return mcpHttpRpc(live.sess, method, params, timeoutMs);
+    }
     return rpcStdio(live, method, params, timeoutMs);
   });
 }

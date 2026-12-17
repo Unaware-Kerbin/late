@@ -1114,16 +1114,9 @@ impl App {
 
     pub fn stop_pcap(&self, id: &str) -> Result<serde_json::Value> {
         let mut inner = self.inner.lock();
-        let key = if inner.live_caps.contains_key(id) {
-            id.to_string()
-        } else if inner.live_caps.len() == 1 {
-            inner.live_caps.keys().next().cloned().unwrap()
-        } else {
-            return Err(LateError::NotFound(id.into()));
-        };
         let mut cap = inner
             .live_caps
-            .remove(&key)
+            .remove(id)
             .ok_or_else(|| LateError::NotFound(id.into()))?;
         drop(inner);
         cap.stop()?;
@@ -1355,7 +1348,6 @@ impl App {
             inner
                 .pcaps
                 .get(sid)
-                .or_else(|| inner.pcaps.values().next())
                 .map(|p| p.path.clone())
                 .ok_or_else(|| LateError::NotFound("pcap".into()))?
         } else {
@@ -1369,7 +1361,6 @@ impl App {
         let p = inner
             .pcaps
             .get(session_id)
-            .or_else(|| inner.pcaps.values().next())
             .ok_or_else(|| LateError::NotFound("pcap".into()))?;
         Ok(pcap::query_analysis(&p.packets, &p.findings, q))
     }
@@ -1379,7 +1370,6 @@ impl App {
         let p = inner
             .pcaps
             .get(session_id)
-            .or_else(|| inner.pcaps.values().next())
             .ok_or_else(|| LateError::NotFound("pcap".into()))?;
         Ok(pcap::filter_packets(&p.packets, expr))
     }
@@ -1389,7 +1379,6 @@ impl App {
         let p = inner
             .pcaps
             .get(session_id)
-            .or_else(|| inner.pcaps.values().next())
             .ok_or_else(|| LateError::NotFound("pcap".into()))?;
         Ok(pcap::ui_packets(&p.packets))
     }
@@ -1399,7 +1388,6 @@ impl App {
         let p = inner
             .pcaps
             .get(session_id)
-            .or_else(|| inner.pcaps.values().next())
             .ok_or_else(|| LateError::NotFound("pcap".into()))?;
         Ok(p.findings.clone())
     }

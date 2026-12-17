@@ -31,6 +31,7 @@ if (process.platform === "linux") {
 
 const DEV_URL = process.env.LATE_DEV_URL || "http://127.0.0.1:5173";
 const children = [];
+let childLogDir;
 
 function resource(...parts) {
   if (app.isPackaged) return path.join(process.resourcesPath, ...parts);
@@ -57,9 +58,23 @@ function httpOk(url, timeoutMs = 800) {
 
 function openChildLog(name) {
   try {
-    return fs.openSync(path.join(os.tmpdir(), name), "a");
-  } catch {
+    if (!childLogDir) {
+      childLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "late-logs-"));
+      console.log("late: backend logs", childLogDir);
+    }
+    return fs.openSync(path.join(childLogDir, name), "a", 0o600);
+  } catch (err) {
+    console.error("late: cannot open backend log", err);
     return null;
+  }
+}
+
+function spawnLogged(command, args, options, logName) {
+  const log = openChildLog(logName);
+  try {
+    return spawn(command, args, { ...options, stdio: log == null ? "ignore" : ["ignore", log, log] });
+  } finally {
+    if (log != null) fs.closeSync(log);
   }
 }
 
@@ -134,12 +149,10 @@ function startChild(bin, args, extraEnv, logName) {
     console.warn("late: missing", bin);
     return null;
   }
-  const log = logName ? openChildLog(logName) : null;
-  const child = spawn(bin, args, {
+  const child = spawnLogged(bin, args, {
     env: { ...process.env, ...extraEnv },
-    stdio: log == null ? "ignore" : ["ignore", log, log],
     windowsHide: true,
-  });
+  }, logName);
   child.on("error", (err) => console.error("late child error", bin, err));
   child.on("exit", (code, signal) => {
     if (code) console.error("late child exit", bin, code, signal || "");
@@ -164,14 +177,12 @@ function startNpmSidecar(extraEnv) {
 
 function startDaemonCargo(env) {
   const cargo = process.platform === "win32" ? "cargo.exe" : "cargo";
-  const log = openChildLog("late-daemon.log");
-  const child = spawn(cargo, ["run", "-q", "-p", "late-daemon", "--", "--bind", "127.0.0.1:7420"], {
+  const child = spawnLogged(cargo, ["run", "-q", "-p", "late-daemon", "--", "--bind", "127.0.0.1:7420"], {
     cwd: repoRoot(),
     env: { ...process.env, ...env },
-    stdio: log == null ? "ignore" : ["ignore", log, log],
     windowsHide: true,
     shell: process.platform === "win32",
-  });
+  }, "late-daemon.log");
   child.on("error", (err) => console.error("late cargo daemon error", err));
   children.push(child);
   return child;

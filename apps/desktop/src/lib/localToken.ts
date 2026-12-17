@@ -1,30 +1,37 @@
 let cached = "";
 
 type LateRuntime = { token?: () => Promise<string> };
+type TauriRuntime = { core?: { invoke?: (command: string) => Promise<string> } };
 
 export async function lateLocalToken(): Promise<string> {
   if (cached) return cached;
-  const runtime = (window as unknown as { lateRuntime?: LateRuntime }).lateRuntime;
-  if (typeof runtime?.token === "function") {
-    try {
-      const t = ((await runtime.token()) ?? "").trim();
-      if (t) {
-        cached = t;
-        return t;
-      }
-    } catch {
-      /* packaged token read failed; try Vite endpoint in dev */
-    }
-  }
+  const { lateRuntime, __TAURI__ } = window as unknown as {
+    lateRuntime?: LateRuntime;
+    __TAURI__?: TauriRuntime;
+  };
+  const nativeToken = lateRuntime?.token ?? (() => __TAURI__?.core?.invoke?.("late_token"));
   try {
-    const r = await fetch("/__late_token", { cache: "no-store" });
-    if (!r.ok) return "";
-    const t = (await r.text()).trim();
-    if (t) cached = t;
-    return t;
+    const t = ((await nativeToken()) ?? "").trim();
+    if (t) {
+      cached = t;
+      return t;
+    }
   } catch {
-    return "";
+    /* The native runtime may be unavailable in a dev browser. */
   }
+  if (!import.meta.env.DEV) return "";
+  // Browser dev requires the operator to provide the token from the local file.
+  const token = new URLSearchParams(window.location.hash.slice(1)).get("late-token")?.trim();
+  try {
+    if (token) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      window.sessionStorage.setItem("late.devToken", token);
+    }
+    cached = token || window.sessionStorage.getItem("late.devToken") || "";
+  } catch {
+    cached = token || "";
+  }
+  return cached;
 }
 
 export function lateAuthHeaders(base?: Record<string, string>): Record<string, string> {

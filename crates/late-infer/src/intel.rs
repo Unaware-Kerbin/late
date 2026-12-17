@@ -73,10 +73,11 @@ pub fn find_intel_python() -> Option<PathBuf> {
     if let Some(p) = env_trim("LATE_INFER_INTEL_PYTHON") {
         cands.push(PathBuf::from(p));
     }
-    let venv = late_data_dir().join("intel-ov").join("bin");
-    cands.push(venv.join("python"));
-    cands.push(venv.join("python3"));
-    cands.push(venv.join("python.exe"));
+    let venv = late_data_dir().join("intel-ov");
+    cands.push(venv.join("Scripts").join("python.exe"));
+    cands.push(venv.join("bin").join("python"));
+    cands.push(venv.join("bin").join("python3"));
+    cands.push(venv.join("bin").join("python.exe"));
     for name in ["python3.12", "python3", "python"] {
         if let Ok(path) = which(name) {
             cands.push(path);
@@ -170,7 +171,12 @@ fn worker_script_path() -> Result<PathBuf> {
 }
 
 impl OvSession {
-    pub fn start_and_load(model_id: &str, model_dir: &Path, ov_dir: &Path) -> Result<Self> {
+    pub fn start_and_load(
+        model_id: &str,
+        model_dir: &Path,
+        ov_dir: &Path,
+        pci: Option<&str>,
+    ) -> Result<Self> {
         if !intel_runtime_ok() {
             bail!("{}", runtime_missing_msg());
         }
@@ -191,7 +197,6 @@ impl OvSession {
             stdout: BufReader::new(stdout),
             device_label: "intel-xpu:openvino-genai".into(),
         };
-        let pci = env_trim("LATE_INFER_PCI");
         let probe = session.roundtrip(&serde_json::json!({
             "op": "probe",
             "pci": pci,
@@ -247,7 +252,7 @@ impl OvSession {
     }
 
     /// Compile-only / Convert: write OpenVINO IR under `ov_dir`. Does not bind :8010.
-    pub fn export_ir(model_id: &str, model_dir: &Path, ov_dir: &Path) -> Result<()> {
+    pub fn export_ir(model_id: &str, model_dir: &Path, ov_dir: &Path, pci: Option<&str>) -> Result<()> {
         if !intel_runtime_ok() {
             bail!("{}", runtime_missing_msg());
         }
@@ -268,7 +273,6 @@ impl OvSession {
             stdout: BufReader::new(stdout),
             device_label: "intel-xpu:openvino-genai".into(),
         };
-        let pci = env_trim("LATE_INFER_PCI");
         let probe = session.roundtrip(&serde_json::json!({
             "op": "probe",
             "pci": pci,
@@ -356,6 +360,7 @@ mod tests {
 
     #[test]
     fn runtime_env_override_false() {
+        let _guard = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var("LATE_INFER_INTEL_RUNTIME").ok();
         std::env::set_var("LATE_INFER_INTEL_RUNTIME", "0");
         assert!(!intel_runtime_ok());
@@ -367,6 +372,7 @@ mod tests {
 
     #[test]
     fn runtime_env_override_true() {
+        let _guard = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var("LATE_INFER_INTEL_RUNTIME").ok();
         std::env::set_var("LATE_INFER_INTEL_RUNTIME", "1");
         assert!(intel_runtime_ok());

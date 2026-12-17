@@ -347,8 +347,15 @@ pub fn fetch_hub_snapshot(model_id: &str, revision: &str) -> Result<HubSnapshot>
     })
 }
 
+fn openvino_dir(model_id: &str, snapshot_dir: &Path) -> Result<std::path::PathBuf> {
+    let commit = snapshot_dir
+        .file_name()
+        .context("Hub snapshot has no commit directory")?;
+    Ok(compiler::blob_dir(model_id).join("openvino").join(commit))
+}
+
 /// Download + classify + materialize, then exit. Does not bind :8010 and does not load Candle.
-/// Intel + OpenVINO: also export IR under `compiled/<slug>/openvino/` (RAM-capped).
+/// Intel + OpenVINO: also export IR under `compiled/<slug>/openvino/<commit>/` (RAM-capped).
 pub fn compile_hub(model_id: &str, revision: &str) -> Result<CompileManifest> {
     let plan = crate::device::resolve_from_env().map_err(|e| anyhow::anyhow!("{e}"))?;
     crate::device::compile_gate(&plan).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -374,7 +381,7 @@ pub fn compile_hub(model_id: &str, revision: &str) -> Result<CompileManifest> {
             .parent()
             .map(Path::to_path_buf)
             .context("Hub snapshot has no directory")?;
-        let ov_dir = compiler::blob_dir(model_id).join("openvino");
+        let ov_dir = openvino_dir(model_id, &model_dir)?;
         let have_ir = crate::intel::has_complete_ir(&ov_dir);
         if have_ir {
             manifest.serve = "openvino-genai".into();
@@ -389,7 +396,12 @@ pub fn compile_hub(model_id: &str, revision: &str) -> Result<CompileManifest> {
             )?;
             status_line("exporting OpenVINO IR on your computer…");
             eprintln!("{}", format_compile_progress_line());
-            crate::intel::OvSession::export_ir(model_id, &model_dir, &ov_dir)?;
+            crate::intel::OvSession::export_ir(
+                model_id,
+                &model_dir,
+                &ov_dir,
+                plan.pci_id.as_deref(),
+            )?;
             if !crate::intel::has_complete_ir(&ov_dir) {
                 anyhow::bail!(
                     "OpenVINO IR is incomplete after conversion. late-infer will not load Candle CPU as that Intel GPU."
@@ -406,7 +418,12 @@ pub fn compile_hub(model_id: &str, revision: &str) -> Result<CompileManifest> {
 impl Engine {
     /// Intel XPU: OpenVINO GenAI on the idle GPU from detect. Never Candle CPU
     /// labeled as that card. Hub safetensors (not a CUDA compiled blob).
-    pub fn load_intel(model_id: &str, revision: &str, device_label: String) -> Result<Self> {
+    pub fn load_intel(
+        model_id: &str,
+        revision: &str,
+        device_label: String,
+        pci: Option<&str>,
+    ) -> Result<Self> {
         if !crate::intel::intel_runtime_ok() {
             anyhow::bail!("{}", crate::intel::runtime_missing_msg());
         }
@@ -441,7 +458,7 @@ impl Engine {
             .parent()
             .map(Path::to_path_buf)
             .context("Hub snapshot has no directory")?;
-        let ov_dir = compiler::blob_dir(model_id).join("openvino");
+        let ov_dir = openvino_dir(model_id, &model_dir)?;
         let have_ir = crate::intel::has_complete_ir(&ov_dir);
         if !have_ir {
             anyhow::bail!(
@@ -456,7 +473,7 @@ impl Engine {
             crate::host_ram::read_meminfo(),
         )?;
         status_line("OpenVINO GenAI on the Intel GPU on your computer…");
-        let session = crate::intel::OvSession::start_and_load(model_id, &model_dir, &ov_dir)?;
+        let session = crate::intel::OvSession::start_and_load(model_id, &model_dir, &ov_dir, pci)?;
         compile_manifest.serve = "openvino-genai".into();
         compile_manifest.ir = Some(true);
         compiler::write_manifest(&compiler::blob_dir(model_id), &compile_manifest)?;

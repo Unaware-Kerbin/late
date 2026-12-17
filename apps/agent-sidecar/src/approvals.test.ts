@@ -5,8 +5,21 @@ import {
   cancelConversation,
   decide,
   listPending,
+  parseApprovalDecision,
   requestApproval,
 } from "./approvals.ts";
+
+it("accepts only typed decisions and clears alwaysAllow when denied", () => {
+  assert.equal(parseApprovalDecision({ proposalId: "p1", allow: "false" }), null);
+  assert.equal(parseApprovalDecision({ proposalId: "p1", allow: true, alwaysAllow: "false" }), null);
+  assert.equal(parseApprovalDecision({ proposalId: "p1", allow: true, answer: {} }), null);
+  assert.deepEqual(parseApprovalDecision({ proposalId: "p1", allow: false, alwaysAllow: true }), {
+    proposalId: "p1",
+    allow: false,
+    alwaysAllow: false,
+    answer: undefined,
+  });
+});
 
 describe("approvals conversation scope", () => {
   it("cancelConversation only rejects waiters for that conversationId", async () => {

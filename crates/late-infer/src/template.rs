@@ -31,10 +31,32 @@ pub fn apply_hub_chat_template(
     let msgs: Vec<serde_json::Value> = messages
         .iter()
         .map(|m| {
-            json!({
+            let mut message = json!({
                 "role": m.role,
                 "content": m.text(),
-            })
+            });
+            if let Some(name) = &m.name {
+                message["name"] = json!(name);
+            }
+            if let Some(id) = &m.tool_call_id {
+                message["tool_call_id"] = json!(id);
+            }
+            if let Some(calls) = &m.tool_calls {
+                message["tool_calls"] = json!(calls
+                    .iter()
+                    .filter_map(|call| {
+                        let (name, args) = call.name_and_args()?;
+                        let arguments = serde_json::from_str(&args)
+                            .unwrap_or(serde_json::Value::String(args));
+                        Some(json!({
+                            "id": call.id,
+                            "type": "function",
+                            "function": { "name": name, "arguments": arguments },
+                        }))
+                    })
+                    .collect::<Vec<_>>());
+            }
+            message
         })
         .collect();
     let ctx = json!({
@@ -84,6 +106,21 @@ mod tests {
     fn load_template_from_tokenizer_config() {
         let raw = br#"{"chat_template":"{{ messages[0].content }}","unk_token":"<unk>"}"#;
         assert_eq!(load_chat_template(raw).as_deref(), Some("{{ messages[0].content }}"));
+    }
+
+    #[test]
+    fn jinja_tool_history_preserves_arguments_and_result_id() {
+        let messages = serde_json::from_value::<Vec<ChatMessage>>(json!([
+            { "role": "assistant", "tool_calls": [{
+                "id": "call_1",
+                "function": { "name": "lookup", "arguments": "{\"id\":42}" }
+            }] },
+            { "role": "tool", "name": "lookup", "tool_call_id": "call_1", "content": "found" }
+        ])).unwrap();
+        let template = "{{ messages[0].tool_calls[0].function.arguments.id }} \
+            {{ messages[1].name }} {{ messages[1].tool_call_id }} {{ messages[1].content }}";
+        let text = apply_hub_chat_template(template, &messages, None, true).unwrap();
+        assert_eq!(text, "42 lookup call_1 found");
     }
 
     #[test]

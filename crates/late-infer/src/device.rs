@@ -569,7 +569,7 @@ pub fn pick(force_cpu: bool, plan: &AccelPlan) -> Result<(Device, String), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::TEST_ENV_LOCK as ENV_LOCK;
 
     fn restore_intel_runtime(prev: Option<String>) {
         match prev {
@@ -731,15 +731,11 @@ mod tests {
     }
 
     #[test]
-    fn live_probe_this_computer_is_not_nvidia() {
+    fn live_probe_all_intel_uses_intel_policy() {
         let cards = detect_gpus();
-        if cards.is_empty() {
+        if unique_vendor(&cards) != Some(AccelKind::Intel) {
             return;
         }
-        assert!(
-            !cards.iter().any(|c| c.vendor == AccelKind::Nvidia),
-            "live PCI listed NVIDIA on an Intel-only QA box: {cards:?}"
-        );
         if cards.iter().any(|c| c.vendor == AccelKind::Intel && !c.igpu) {
             let plan = resolve_accel("", None, &cards, None).unwrap();
             assert_eq!(plan.accel, Some(AccelKind::Intel));

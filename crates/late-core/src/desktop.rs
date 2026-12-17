@@ -125,7 +125,7 @@ impl Tunnels {
                 return Ok(existing.info.clone());
             }
         }
-        let (server, child) = if let Some(ref j) = jump {
+        let (server, mut child) = if let Some(ref j) = jump {
             let local = free_loopback_port()?;
             let spec = forward_spec(local, &req.host, req.port)?;
             let mut cmd = Command::new("ssh");
@@ -159,9 +159,22 @@ impl Tunnels {
             (format!("{}:{}", req.host, req.port), None)
         };
         let password = req.password.take();
-        launch_viewer(req.protocol, &server, &req.username, password.as_deref(), &req.name)?;
+        let launched = launch_viewer(
+            req.protocol,
+            &server,
+            &req.username,
+            password.as_deref(),
+            &req.name,
+        );
         if let Some(mut pw) = password {
             pw.zeroize();
+        }
+        if let Err(err) = launched {
+            if let Some(child) = &mut child {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Err(err);
         }
         let info = DesktopInfo {
             id: Uuid::new_v4().to_string(),

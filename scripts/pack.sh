@@ -445,6 +445,12 @@ if [[ "$PACK_OS" == linux && "${PACK_LINUX_ALL:-}" != 1 ]]; then
   fi
 fi
 
+if [[ "$PACK_OS" == win ]]; then
+  RELEASE="$ROOT/apps/desktop/release"
+  rm -rf "$RELEASE/win-unpacked"
+  rm -f "$RELEASE/Late-${VERSION}-win-x64.zip"
+fi
+
 echo "late: electron-builder ${EB_ARGS[*]:-current OS}"
 set +e
 if [[ ${#EB_ARGS[@]} -gt 0 ]]; then
@@ -486,20 +492,14 @@ if [[ "$PACK_OS" == win ]]; then
     rc=$?
     set -e
   fi
-  if [[ ! -d "$RELEASE/win-unpacked" ]]; then
-    echo "late: electron-builder produced no win-unpacked; staging extraResources zip" >&2
-    stage="$RELEASE/win-unpacked"
-    mkdir -p "$stage/resources"
-    cp -a "$RES_DIR/bin" "$RES_DIR/lib" "$RES_DIR/docker" "$stage/resources/"
-  fi
-  if [[ -d "$RELEASE/win-unpacked" ]]; then
-    rm -f "$RELEASE/Late-${VERSION}-win-x64.zip"
-    zip_dir "$RELEASE/win-unpacked" "$RELEASE/Late-${VERSION}-win-x64.zip"
-    echo "late: wrote $RELEASE/Late-${VERSION}-win-x64.zip"
-  elif ! compgen -G "$RELEASE/Late-${VERSION}-win-*.exe" > /dev/null; then
-    echo "late: no win-unpacked or NSIS exe" >&2
+  stage="$RELEASE/win-unpacked"
+  if [[ $rc -ne 0 || ! -s "$stage/Late.exe" || ! -s "$stage/resources/app.asar" ||
+    ! -s "$stage/resources/bin/late-daemon.exe" || ! -s "$stage/resources/bin/late-infer.exe" ]]; then
+    echo "late: electron-builder did not produce a complete Windows application" >&2
     exit 1
   fi
+  zip_dir "$stage" "$RELEASE/Late-${VERSION}-win-x64.zip"
+  echo "late: wrote $RELEASE/Late-${VERSION}-win-x64.zip"
 elif [[ "$PACK_OS" == mac ]]; then
   if [[ $rc -ne 0 ]]; then
     echo "late: dmg/sign failed on this computer; trying mac unpacked dir" >&2

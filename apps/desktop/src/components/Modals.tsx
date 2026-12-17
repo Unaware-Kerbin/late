@@ -1937,9 +1937,10 @@ const BAUD_RATES = [9600, 19200, 38400, 57600, 115200];
 function matchingSshDevice(host: string, port: number, devices: Device[]): Device | undefined {
   const h = host.trim().toLowerCase();
   if (!h) return undefined;
-  return devices.find(
-    (d) => d.kind === "ssh" && (d.host ?? "").toLowerCase() === h && (d.port ?? 22) === port,
+  const matches = devices.filter(
+    (d) => d.kind === "ssh" && !d.jump_host?.trim() && (d.host ?? "").toLowerCase() === h && (d.port ?? 22) === port,
   );
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 function ConnectModal() {

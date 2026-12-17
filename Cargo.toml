@@ -2,6 +2,7 @@
 resolver = "2"
 members = ["crates/late-core", "crates/late-daemon", "crates/isolation-check", "crates/late-infer"]
 default-members = ["crates/late-core", "crates/late-daemon"]
+exclude = ["apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.22"

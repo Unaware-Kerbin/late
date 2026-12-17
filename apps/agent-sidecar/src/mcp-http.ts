@@ -27,7 +27,10 @@ function sseEndpointUrl(text: string, base: string): string | null {
       const raw = data.join("").trim();
       if (!raw) return null;
       try {
-        return new URL(raw, base).toString();
+        const origin = new URL(base);
+        const endpoint = new URL(raw, origin);
+        if (endpoint.origin !== origin.origin || endpoint.username || endpoint.password) return null;
+        return endpoint.toString();
       } catch {
         return null;
       }
