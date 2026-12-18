@@ -23,6 +23,7 @@ fn ssh_base(
     profile: &AuthProfile,
     host: &str,
     port: u16,
+    jump: Option<&str>,
     secrets: &SecretStore,
     crypto: &SshCryptoPolicy,
 ) -> Result<crate::ssh::SecretCommand> {
@@ -35,7 +36,7 @@ fn ssh_base(
     if !profile.has_password {
         cmd.arg("-o").arg("BatchMode=yes");
     }
-    crate::ssh::apply_strict_host_opts_std(&mut cmd, host, port, secrets.paths(), crypto)?;
+    crate::ssh::apply_strict_host_opts_std(&mut cmd, host, port, jump, secrets.paths(), crypto)?;
     cmd.arg("-p").arg(port.to_string());
     if let Some(key) = crate::ssh::confined_identity(profile)? {
         cmd.arg("-i").arg(key);
@@ -49,12 +50,13 @@ pub fn list_dir(
     secrets: &SecretStore,
     host: &str,
     port: u16,
+    jump: Option<&str>,
     path: &str,
     crypto: &SshCryptoPolicy,
 ) -> Result<Vec<SftpEntry>> {
     let remote = if path.trim().is_empty() { "/" } else { path };
     reject_remote(remote)?;
-    let mut cmd = ssh_base(profile, host, port, secrets, crypto)?;
+    let mut cmd = ssh_base(profile, host, port, jump, secrets, crypto)?;
     cmd.arg(format!("ls -la {}", shell_escape(remote)));
     let out = cmd.output().map_err(|e| LateError::Sftp(e.to_string()))?;
     if !out.status.success() {
@@ -200,6 +202,7 @@ pub fn download(
     secrets: &SecretStore,
     host: &str,
     port: u16,
+    jump: Option<&str>,
     remote: &str,
     local: &str,
     recursive: bool,
@@ -212,7 +215,7 @@ pub fn download(
         ));
     }
     scp(
-        profile, secrets, host, port, remote, local, false, recursive, crypto,
+        profile, secrets, host, port, jump, remote, local, false, recursive, crypto,
     )
 }
 
@@ -221,6 +224,7 @@ pub fn upload(
     secrets: &SecretStore,
     host: &str,
     port: u16,
+    jump: Option<&str>,
     local: &str,
     remote: &str,
     recursive: bool,
@@ -236,7 +240,7 @@ pub fn upload(
         return Err(LateError::Sftp(format!("local file not found: {local}")));
     }
     scp(
-        profile, secrets, host, port, local, remote, true, recursive, crypto,
+        profile, secrets, host, port, jump, local, remote, true, recursive, crypto,
     )
 }
 
@@ -256,6 +260,7 @@ fn scp(
     secrets: &SecretStore,
     host: &str,
     port: u16,
+    jump: Option<&str>,
     src: &str,
     dst: &str,
     upload: bool,
@@ -289,7 +294,7 @@ fn scp(
     if let Some(key) = crate::ssh::confined_identity(profile)? {
         cmd.arg("-i").arg(key);
     }
-    crate::ssh::apply_strict_host_opts_std(&mut cmd, host, port, secrets.paths(), crypto)?;
+    crate::ssh::apply_strict_host_opts_std(&mut cmd, host, port, jump, secrets.paths(), crypto)?;
     cmd.arg(&from).arg(&to);
     let out = cmd.output().map_err(|e| LateError::Sftp(e.to_string()))?;
     if !out.status.success() {
@@ -305,11 +310,12 @@ pub fn mkdir(
     secrets: &SecretStore,
     host: &str,
     port: u16,
+    jump: Option<&str>,
     path: &str,
     crypto: &SshCryptoPolicy,
 ) -> Result<()> {
     reject_remote(path)?;
-    let mut cmd = ssh_base(profile, host, port, secrets, crypto)?;
+    let mut cmd = ssh_base(profile, host, port, jump, secrets, crypto)?;
     cmd.arg(format!("mkdir -p {}", shell_escape(path)));
     let out = cmd.output().map_err(|e| LateError::Sftp(e.to_string()))?;
     if !out.status.success() {
@@ -325,12 +331,13 @@ pub fn remove(
     secrets: &SecretStore,
     host: &str,
     port: u16,
+    jump: Option<&str>,
     path: &str,
     dir: bool,
     crypto: &SshCryptoPolicy,
 ) -> Result<()> {
     reject_remote(path)?;
-    let mut cmd = ssh_base(profile, host, port, secrets, crypto)?;
+    let mut cmd = ssh_base(profile, host, port, jump, secrets, crypto)?;
     cmd.arg(format!(
         "{} {}",
         if dir { "rm -rf" } else { "rm -f" },

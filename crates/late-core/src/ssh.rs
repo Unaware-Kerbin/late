@@ -1,13 +1,14 @@
 use crate::config::LatePaths;
 use crate::error::{LateError, Result};
 use crate::known_hosts::{
-    host_port_key, parse_keyscan_entries, pick_keyscan_entry_for_pin, sanitized_host_key_algo,
+    parse_keyscan_entries, pick_keyscan_entry_for_pin, routed_host_key, sanitized_host_key_algo,
     HostKeyCheck, KeyscanEntry, KnownHosts,
 };
 use crate::secrets::SecretStore;
 use crate::ssh_crypto::SshCryptoPolicy;
 use crate::types::{AuthProfile, Device};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -27,9 +28,10 @@ pub struct SshIo {
     pub close: mpsc::Sender<()>,
 }
 
-pub struct SshConnectOpts {
+pub struct SshConnectOpts<'a> {
     pub accept_unknown_host: bool,
     pub replace_host_key: bool,
+    pub expected_host_key: Option<&'a str>,
 }
 
 /// PuTTY-like one-shot budget for TCP + SSH. No silent retry loop.
@@ -395,17 +397,12 @@ pub(crate) fn confined_identity(profile: &AuthProfile) -> Result<Option<PathBuf>
 
 fn write_openssh_known_hosts(
     paths: &LatePaths,
-    host: &str,
-    port: u16,
     line: &str,
 ) -> Result<PathBuf> {
     let dir = paths.data.join("ssh-known");
     crate::fsutil::mkdir_private(&dir)?;
-    let safe: String = host
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
-        .collect();
-    let path = dir.join(format!("{safe}_{port}.known"));
+    // Each process verifies the exact key selected for that attempt.
+    let path = dir.join(format!("{:x}.known", Sha256::digest(line.as_bytes())));
     crate::fsutil::write_private(&path, format!("{line}\n"))?;
     Ok(path)
 }
@@ -414,13 +411,17 @@ fn write_openssh_known_hosts(
 fn pinned_known_hosts_file(
     host: &str,
     port: u16,
+    jump: Option<&str>,
     paths: &LatePaths,
     crypto: &SshCryptoPolicy,
 ) -> Result<(PathBuf, String)> {
     let known = KnownHosts::load(paths)?;
-    let hk = host_port_key(host, port);
+    let hk = routed_host_key(host, port, jump);
     let pinned = known.pins.get(&hk).cloned();
-    let chosen = probe_keyscan_for_pin(host, port, pinned.as_deref(), crypto)?;
+    let chosen = match jump {
+        Some(jump) => probe_keyscan_via_jump(host, port, pinned.as_deref(), jump, crypto)?,
+        None => probe_keyscan_for_pin(host, port, pinned.as_deref(), crypto)?,
+    };
     match known.check(&hk, &chosen.fingerprint) {
         HostKeyCheck::Match => {}
         HostKeyCheck::Unknown => {
@@ -436,17 +437,55 @@ fn pinned_known_hosts_file(
             });
         }
     }
-    let path = write_openssh_known_hosts(paths, host, port, &chosen.line)?;
+    let path = write_openssh_known_hosts(paths, &chosen.line)?;
     Ok((path, chosen.algo))
+}
+
+fn check_host_key(
+    known: &KnownHosts,
+    host: &str,
+    presented: &str,
+    opts: &SshConnectOpts<'_>,
+) -> Result<()> {
+    if let Some(expected) = opts.expected_host_key {
+        if expected != presented {
+            return Err(match known.pins.get(host) {
+                Some(pinned) => LateError::HostKeyMismatch {
+                    host: host.into(),
+                    pinned: pinned.clone(),
+                    presented: presented.into(),
+                },
+                None => LateError::HostKeyUntrusted {
+                    host: host.into(),
+                    presented: presented.into(),
+                },
+            });
+        }
+    }
+    match known.check(host, presented) {
+        HostKeyCheck::Match => Ok(()),
+        HostKeyCheck::Unknown if opts.accept_unknown_host => Ok(()),
+        HostKeyCheck::Unknown => Err(LateError::HostKeyUntrusted {
+            host: host.into(),
+            presented: presented.into(),
+        }),
+        HostKeyCheck::Mismatch { .. } if opts.replace_host_key && opts.expected_host_key.is_some() => Ok(()),
+        HostKeyCheck::Mismatch { pinned, presented } => Err(LateError::HostKeyMismatch {
+            host: host.into(),
+            pinned,
+            presented,
+        }),
+    }
 }
 
 pub fn open_ssh(
     device: &Device,
     profile: &AuthProfile,
     secrets: &SecretStore,
-    known: &mut KnownHosts,
+    known: &KnownHosts,
     paths: &LatePaths,
-    opts: SshConnectOpts,
+    opts: SshConnectOpts<'_>,
+    confirm_pin: impl FnOnce(&str, Option<&str>, &str) -> Result<()>,
     crypto: &SshCryptoPolicy,
     cols: u32,
     rows: u32,
@@ -457,8 +496,6 @@ pub fn open_ssh(
         .clone()
         .ok_or_else(|| LateError::Ssh("device has no host".into()))?;
     let port = device.port.unwrap_or(22);
-    let hk = host_port_key(&host, port);
-    let pinned = known.pins.get(&hk).cloned();
     let jump = device
         .jump_host
         .as_deref()
@@ -468,37 +505,17 @@ pub fn open_ssh(
     if let Some(ref j) = jump {
         validate_jump(j)?;
     }
+    let hk = routed_host_key(&host, port, jump.as_deref());
+    let pinned = known.pins.get(&hk).map(String::as_str);
     let chosen = match &jump {
-        Some(j) => probe_keyscan_via_jump(&host, port, pinned.as_deref(), j, crypto)?,
-        None => probe_keyscan_for_pin(&host, port, pinned.as_deref(), crypto)?,
+        Some(j) => probe_keyscan_via_jump(&host, port, pinned, j, crypto)?,
+        None => probe_keyscan_for_pin(&host, port, pinned, crypto)?,
     };
     let presented = chosen.fingerprint.clone();
     let algo = chosen.algo.clone();
-    match known.check(&hk, &presented) {
-        HostKeyCheck::Match => {}
-        HostKeyCheck::Unknown => {
-            if !opts.accept_unknown_host {
-                return Err(LateError::HostKeyUntrusted {
-                    host: hk,
-                    presented,
-                });
-            }
-            known.pin(&hk, &presented);
-            known.save(paths)?;
-        }
-        HostKeyCheck::Mismatch { pinned, presented } => {
-            if !opts.replace_host_key {
-                return Err(LateError::HostKeyMismatch {
-                    host: hk,
-                    pinned,
-                    presented,
-                });
-            }
-            known.pin(&hk, &presented);
-            known.save(paths)?;
-        }
-    }
-    let kh = write_openssh_known_hosts(paths, &host, port, &chosen.line)?;
+    check_host_key(known, &hk, &presented, &opts)?;
+    confirm_pin(&hk, pinned, &presented)?;
+    let kh = write_openssh_known_hosts(paths, &chosen.line)?;
 
     let mut password = match session_password.filter(|s| !s.is_empty()) {
         Some(p) => Some(p),
@@ -542,7 +559,6 @@ pub fn open_ssh(
         cmd.arg("-o");
         cmd.arg("NumberOfPasswordPrompts=1");
     }
-
     let _askpass = if let Some(ref pw) = password {
         let (wrapped, guard) = wrap_pty_password(cmd, pw)?;
         cmd = wrapped;
@@ -667,7 +683,7 @@ pub fn exec_bytes_result(
     } else {
         cmd.arg("-o").arg("BatchMode=yes");
     }
-    apply_strict_host_opts_std(&mut cmd, &host, port, secrets.paths(), crypto)?;
+    apply_strict_host_opts_std(&mut cmd, &host, port, device.jump_host.as_deref(), secrets.paths(), crypto)?;
     cmd.arg("-o").arg("LogLevel=ERROR");
     cmd.arg("-o")
         .arg("ConnectTimeout=8")
@@ -764,7 +780,7 @@ pub fn spawn_exec(
     } else {
         cmd.arg("-o").arg("BatchMode=yes");
     }
-    apply_strict_host_opts_std(&mut cmd, &host, port, secrets.paths(), crypto)?;
+    apply_strict_host_opts_std(&mut cmd, &host, port, device.jump_host.as_deref(), secrets.paths(), crypto)?;
     cmd.arg("-o").arg("LogLevel=ERROR");
     cmd.arg("-o")
         .arg("ConnectTimeout=8")
@@ -823,11 +839,16 @@ impl CliSession {
                 pixel_height: 0,
             })
             .map_err(|e| LateError::Ssh(e.to_string()))?;
-        let (kh, algo) = pinned_known_hosts_file(&host, port, secrets.paths(), crypto)?;
+        let jump = device.jump_host.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let (kh, algo) = pinned_known_hosts_file(&host, port, jump, secrets.paths(), crypto)?;
         let mut cmd = CommandBuilder::new("ssh");
         cmd.arg("-tt");
         apply_strict_host_opts_pty(&mut cmd, &kh);
-        apply_crypto_pty(&mut cmd, crypto, &algo, false);
+        if let Some(jump) = jump {
+            cmd.arg("-o");
+            cmd.arg(proxy_jump_option(jump, crypto)?);
+        }
+        apply_crypto_pty(&mut cmd, crypto, &algo, jump.is_some());
         cmd.arg("-p");
         cmd.arg(port.to_string());
         if let Some(key) = confined_identity(profile)? {
@@ -1355,12 +1376,17 @@ pub(crate) fn apply_strict_host_opts_std(
     cmd: &mut Command,
     host: &str,
     port: u16,
+    jump: Option<&str>,
     paths: &LatePaths,
     crypto: &SshCryptoPolicy,
 ) -> Result<()> {
-    let (kh, algo) = pinned_known_hosts_file(host, port, paths, crypto)?;
+    let jump = jump.map(str::trim).filter(|s| !s.is_empty());
+    let (kh, algo) = pinned_known_hosts_file(host, port, jump, paths, crypto)?;
     apply_strict_std(cmd, &kh);
-    for option in crypto_options(crypto, Some(&algo), false) {
+    if let Some(jump) = jump {
+        cmd.arg("-o").arg(proxy_jump_option(jump, crypto)?);
+    }
+    for option in crypto_options(crypto, Some(&algo), jump.is_some()) {
         cmd.arg("-o").arg(option);
     }
     Ok(())
@@ -1368,8 +1394,9 @@ pub(crate) fn apply_strict_host_opts_std(
 
 fn apply_strict_std(cmd: &mut Command, kh: &Path) {
     cmd.arg("-o").arg("StrictHostKeyChecking=yes");
-    cmd.arg("-o")
-        .arg(format!("UserKnownHostsFile={}", kh.display()));
+    cmd.arg("-o").arg("ControlPath=none");
+    cmd.arg("-o").arg("ControlMaster=no");
+    cmd.arg("-o").arg(known_hosts_option(kh));
     cmd.arg("-o").arg("GlobalKnownHostsFile=/dev/null");
     cmd.arg("-o").arg("UpdateHostKeys=no");
     cmd.arg("-o")
@@ -1381,7 +1408,11 @@ fn apply_strict_host_opts_pty(cmd: &mut CommandBuilder, kh: &Path) {
     cmd.arg("-o");
     cmd.arg("StrictHostKeyChecking=yes");
     cmd.arg("-o");
-    cmd.arg(format!("UserKnownHostsFile={}", kh.display()));
+    cmd.arg("ControlPath=none");
+    cmd.arg("-o");
+    cmd.arg("ControlMaster=no");
+    cmd.arg("-o");
+    cmd.arg(known_hosts_option(kh));
     cmd.arg("-o");
     cmd.arg("GlobalKnownHostsFile=/dev/null");
     cmd.arg("-o");
@@ -1406,6 +1437,11 @@ fn apply_strict_host_opts_pty(cmd: &mut CommandBuilder, kh: &Path) {
     cmd.arg("ConnectionAttempts=1");
 }
 
+fn known_hosts_option(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    format!("UserKnownHostsFile=\"{path}\"")
+}
+
 fn crypto_options(
     crypto: &SshCryptoPolicy,
     pinned_type: Option<&str>,
@@ -1415,8 +1451,10 @@ fn crypto_options(
     let kex = crypto.kex_option();
     let host_keys = crypto.host_keys();
     if kex.is_some() || !host_keys.is_empty() {
-        // A reused master could have negotiated algorithms under different settings.
-        options.extend(["ControlPath=none".into(), "ControlMaster=no".into()]);
+        if pinned_type.is_none() {
+            // A reused master could have negotiated algorithms under different settings.
+            options.extend(["ControlPath=none".into(), "ControlMaster=no".into()]);
+        }
         // Downstream OpenSSH builds can prepend separate GSS algorithms.
         options.extend(["IgnoreUnknown=gssapikeyexchange".into(), "GSSAPIKeyExchange=no".into()]);
     }
@@ -1562,6 +1600,37 @@ mod jump_tests {
         assert!(opt.contains("-W %h:%p lab@192.0.2.10"));
         assert!(proxy_jump_option("lab;rm", &crypto).is_err());
         assert!(proxy_jump_option("-oProxyCommand=evil", &crypto).is_err());
+    }
+
+    #[test]
+    fn rotating_a_pin_requires_the_exact_confirmed_fingerprint() {
+        let mut known = KnownHosts::default();
+        let target = routed_host_key("router", 22, Some("user@lab"));
+        known.pin(&target, "SHA256:first");
+        let mut opts = SshConnectOpts {
+            accept_unknown_host: true,
+            replace_host_key: true,
+            expected_host_key: Some("SHA256:second"),
+        };
+        assert!(check_host_key(&known, &target, "SHA256:second", &opts).is_ok());
+        assert!(matches!(
+            check_host_key(&known, &target, "SHA256:third", &opts),
+            Err(LateError::HostKeyMismatch { .. })
+        ));
+        opts.expected_host_key = None;
+        assert!(check_host_key(&known, &target, "SHA256:second", &opts).is_err());
+        assert!(matches!(known.check("router", "SHA256:first"), HostKeyCheck::Unknown));
+    }
+
+    #[test]
+    fn openssh_pin_files_are_isolated_by_key() {
+        let state = tempfile::tempdir().unwrap();
+        let paths = LatePaths { config: state.path().into(), data: state.path().into() };
+        let first_line = "router ssh-ed25519 YQ==";
+        let first = write_openssh_known_hosts(&paths, first_line).unwrap();
+        let second = write_openssh_known_hosts(&paths, "router ssh-ed25519 Yg==").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read_to_string(first).unwrap().trim_end(), first_line);
     }
 
     #[test]

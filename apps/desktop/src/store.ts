@@ -743,7 +743,7 @@ function closeUnattachedSession(session: SessionInfo) {
 export async function openSession(
   device?: Device,
   kind?: SessionKind,
-  hostKeyFlags?: { acceptUnknownHost?: boolean; replaceHostKey?: boolean; split?: SplitPlacement },
+  hostKeyFlags?: { acceptUnknownHost?: boolean; replaceHostKey?: boolean; expectedHostKey?: string; split?: SplitPlacement },
   login?: SessionLogin,
 ) {
   const sessionKind = device ? kindForDevice(device, kind) : (kind ?? "ssh");
@@ -792,6 +792,7 @@ export async function openSession(
         replaceHostKey: hostKeyFlags?.replaceHostKey,
         accept_unknown_host: hostKeyFlags?.acceptUnknownHost,
         replace_host_key: hostKeyFlags?.replaceHostKey,
+        expectedHostKey: hostKeyFlags?.expectedHostKey,
         jumpHost: login?.jumpHost,
         jump_host: login?.jumpHost,
         folder: login?.folder,
@@ -829,23 +830,14 @@ export async function openSession(
           retry: async () => {
             setState({ hostKey: null });
             const fp = hk.presented;
-            if (hk.host && fp && fp !== "unknown fingerprint") {
-              try {
-                await rpc.call("known_hosts.accept", {
-                  host: hk.host,
-                  fingerprint: fp,
-                  presented: fp,
-                });
-              } catch {
-                /* session.open flags still pin if this method is missing */
-              }
-            }
+            if (!fp || fp === "unknown fingerprint") return;
             await openSession(
               device,
               sessionKind,
               {
                 acceptUnknownHost: true,
                 replaceHostKey: hk.mismatch,
+                expectedHostKey: fp,
                 split: hostKeyFlags?.split,
               },
               login,
@@ -968,17 +960,18 @@ function noteUserClosed(sessionId: string | undefined) {
   if (sessionId) userClosedSessions.add(sessionId);
 }
 
-export async function reconnectPane(paneId: string) {
+export async function reconnectPane(paneId: string, expectedHostKey?: string) {
   const pane = state.panes[paneId];
   if (!pane?.session || !pane.disconnected) return;
   const oldId = pane.session.id;
   if (reconnectingSessions.has(oldId)) return;
   reconnectingSessions.add(oldId);
-  try {
-    const info = coerceSession(await rpc.call<SessionInfo>("session.reconnect", {
-      sessionId: oldId,
-      session_id: oldId,
-    }));
+  function adoptReconnect(raw: SessionInfo) {
+    const info = coerceSession(raw);
+    if (getState().panes[paneId]?.session?.id !== oldId) {
+      closeUnattachedSession(info);
+      return;
+    }
     setState((s) => ({
       ...s,
       panes: {
@@ -986,11 +979,20 @@ export async function reconnectPane(paneId: string) {
         [paneId]: { ...s.panes[paneId], session: info, disconnected: false, disconnectReason: undefined },
       },
     }));
+  }
+  try {
+    const result = await rpc.call<SessionInfo>("session.reconnect", {
+      sessionId: oldId,
+      session_id: oldId,
+      expectedHostKey,
+    }, { onLateResult: adoptReconnect });
+    adoptReconnect(result);
   } catch (err) {
+    if (getState().panes[paneId]?.session?.id !== oldId) return;
     const hk = isHostKeyError(err);
     const fail = isConnectError(err);
     const device = state.inventory.devices.find((d) => d.id === pane.deviceId);
-    if (hk && device) {
+    if (hk) {
       setState({
         connectPrompt: null,
         hostKey: {
@@ -1001,21 +1003,8 @@ export async function reconnectPane(paneId: string) {
           retry: async () => {
             setState({ hostKey: null });
             const fp = hk.presented;
-            if (hk.host && fp && fp !== "unknown fingerprint") {
-              try {
-                await rpc.call("known_hosts.accept", {
-                  host: hk.host,
-                  fingerprint: fp,
-                  presented: fp,
-                });
-              } catch {
-                /* session.open flags still pin if this method is missing */
-              }
-            }
-            await openSession(device, pane.session!.kind, {
-              acceptUnknownHost: true,
-              replaceHostKey: hk.mismatch,
-            });
+            if (!fp || fp === "unknown fingerprint") return;
+            await reconnectPane(paneId, fp);
           },
         },
       });
@@ -1031,8 +1020,8 @@ export async function reconnectPane(paneId: string) {
           cause: fail.cause,
           retry: async () => {
             setState({ connectFailed: null });
-            if (device) await openSession(device, pane.session?.kind);
-            else await reconnectPane(paneId);
+            if (pane.session?.kind === "sftp" && device) await openSession(device, "sftp");
+            else await reconnectPane(paneId, expectedHostKey);
           },
         },
       });

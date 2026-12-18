@@ -119,6 +119,14 @@ pub fn host_port_key(host: &str, port: u16) -> String {
     }
 }
 
+pub(crate) fn routed_host_key(host: &str, port: u16, jump: Option<&str>) -> String {
+    let target = host_port_key(host, port);
+    match jump {
+        Some(jump) => format!("{target} via {jump}"),
+        None => target,
+    }
+}
+
 pub fn parse_host_port_key(key: &str) -> Result<(String, u16)> {
     let key = key.trim();
     if key.is_empty() {

@@ -248,9 +248,7 @@ function HostKeyModal() {
     cancelInFlightConnect();
     setState({ hostKey: null });
   }
-  const acceptRef = useRef(accept);
   const cancelRef = useRef(cancel);
-  acceptRef.current = accept;
   cancelRef.current = cancel;
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -260,12 +258,6 @@ function HostKeyModal() {
         cancelRef.current();
         return;
       }
-      if (e.key !== "Enter") return;
-      const el = e.target as HTMLElement | null;
-      if (el?.tagName === "BUTTON" && !el.classList.contains("primary")) return;
-      e.preventDefault();
-      e.stopPropagation();
-      void acceptRef.current();
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -283,10 +275,18 @@ function HostKeyModal() {
         {hostKey.pinned && <div className="fp">pinned {hostKey.pinned}</div>}
         <div className="fp">presented {hostKey.presented}</div>
         <div className="actions">
-          <button type="button" className="ghost" onClick={cancel} disabled={busy}>
+          <button type="button" className="ghost" onClick={cancel} disabled={busy} autoFocus>
             Cancel
           </button>
-          <button type="button" className="primary" onClick={() => void accept()} disabled={busy}>
+          <button
+            type="button"
+            className="primary"
+            disabled={busy || hostKey.presented === "unknown fingerprint" || !hostKey.presented}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.preventDefault();
+            }}
+            onClick={() => void accept()}
+          >
             {busy ? "Connecting…" : hostKey.mismatch ? "Replace pin and connect" : "Trust and connect"}
           </button>
         </div>

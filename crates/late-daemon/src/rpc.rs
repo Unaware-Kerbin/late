@@ -129,12 +129,10 @@ async fn dispatch(app: &App, method: &str, params: Value) -> Result<Value, LateE
         "settings.get" => Ok(serde_json::to_value(app.settings())?),
         "settings.set" => {
             let values = unwrap_obj(&params, "settings");
-            let has_ssh_crypto = values.get("ssh_crypto").is_some();
-            let mut settings: AppSettings = serde_json::from_value(values)?;
-            if !has_ssh_crypto {
-                settings.ssh_crypto = app.settings().ssh_crypto;
-            }
-            app.set_settings(settings.clone())?;
+            let preserve_ssh_crypto = values.get("ssh_crypto").is_none();
+            let settings: AppSettings = serde_json::from_value(values)?;
+            let app = app.clone();
+            let settings = blocking(move || app.apply_settings(settings, preserve_ssh_crypto)).await?;
             Ok(serde_json::to_value(settings)?)
         }
         "providers.status" => app.provider_status(),
@@ -190,7 +188,9 @@ async fn dispatch(app: &App, method: &str, params: Value) -> Result<Value, LateE
             )?)?)
         }
         "session.open" => {
-            let info = app.open_session(parse_open(&params)?)?;
+            let spec = parse_open(&params)?;
+            let app = app.clone();
+            let info = blocking(move || app.open_session(spec)).await?;
             Ok(serde_json::to_value(info)?)
         }
         "ssh.algorithms" => blocking(|| {
@@ -291,7 +291,10 @@ async fn dispatch(app: &App, method: &str, params: Value) -> Result<Value, LateE
             Ok(json!({"ok": true}))
         }
         "session.reconnect" => {
-            let info = app.reconnect(&req_str(&params, &["id", "session_id"])?)?;
+            let id = req_str(&params, &["id", "session_id"])?;
+            let expected = pstr(&params, &["expected_host_key"]);
+            let app = app.clone();
+            let info = blocking(move || app.reconnect_with_host_key(&id, expected)).await?;
             Ok(serde_json::to_value(info)?)
         }
         "session.list" => Ok(serde_json::to_value(app.list_sessions())?),
@@ -667,6 +670,7 @@ fn parse_open(params: &Value) -> Result<OpenSession, LateError> {
     req.kind = kind;
     req.accept_unknown_host = json_flag(params, &["accept_unknown_host", "acceptUnknownHost"]);
     req.replace_host_key = json_flag(params, &["replace_host_key", "replaceHostKey"]);
+    req.expected_host_key = pstr(params, &["expected_host_key"]);
     req.cols = params.get("cols").and_then(|v| v.as_u64()).unwrap_or(80) as u32;
     req.rows = params.get("rows").and_then(|v| v.as_u64()).unwrap_or(24) as u32;
     req.shell = pstr(params, &["shell"]);

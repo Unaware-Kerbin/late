@@ -111,7 +111,7 @@ export function ClabScreen({ onClose }: { onClose: () => void }) {
         const connected = await openSession(
           device,
           "ssh",
-          { acceptUnknownHost: true, replaceHostKey: true },
+          { acceptUnknownHost: true },
           {
             host: node.ip,
             port: 22,

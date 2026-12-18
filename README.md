@@ -162,6 +162,8 @@ Enable **Require post-quantum key exchange** to allow only supported hybrid algo
 
 When hybrid key exchange is required, use a jump host configured in Late so it can enforce the policy on that hop. The public-key discovery probe used to check server fingerprints performs no login.
 
+Late keeps destination fingerprints separately for direct connections and each configured jump host. A changed fingerprint requires fresh approval, including on reconnect.
+
 ## Containerlab
 
 Open **Tools → Containerlab** in Late. Enter the lab host, the SSH user for that host, and the device user. Late uses your SSH key or agent to reach the lab host. If the devices need a password, enter it and select **Save device password on this computer** only if you want Late to remember it.

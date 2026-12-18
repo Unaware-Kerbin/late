@@ -41,6 +41,7 @@ use prompt::{
     text_before_gemma_tool_calls, text_before_tool_calls,
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use tracing_subscriber::EnvFilter;
@@ -105,6 +106,8 @@ struct AppState {
     model_type: String,
     weights_in_host_ram: bool,
 }
+
+static NEXT_COMPLETION: AtomicU64 = AtomicU64::new(1);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -409,7 +412,7 @@ async fn chat_completions(
                 (preamble, Some(calls), "tool_calls")
             };
             let response = ChatResponse {
-                id: format!("late-infer-{created}"),
+                id: format!("late-infer-{created}-{}", NEXT_COMPLETION.fetch_add(1, Ordering::Relaxed)),
                 object: "chat.completion",
                 created,
                 model: model_name,

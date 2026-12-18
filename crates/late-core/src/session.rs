@@ -139,6 +139,7 @@ pub struct OpenSession {
     pub kind: SessionKind,
     pub accept_unknown_host: bool,
     pub replace_host_key: bool,
+    pub expected_host_key: Option<String>,
     pub cols: u32,
     pub rows: u32,
     pub shell: Option<String>,
@@ -168,6 +169,7 @@ impl OpenSession {
             kind: SessionKind::Ssh,
             accept_unknown_host: false,
             replace_host_key: false,
+            expected_host_key: None,
             cols: 80,
             rows: 24,
             shell: None,
@@ -198,6 +200,7 @@ impl Clone for OpenSession {
             kind: self.kind,
             accept_unknown_host: self.accept_unknown_host,
             replace_host_key: self.replace_host_key,
+            expected_host_key: self.expected_host_key.clone(),
             cols: self.cols,
             rows: self.rows,
             shell: self.shell.clone(),
@@ -368,6 +371,10 @@ impl App {
     }
 
     pub fn set_settings(&self, settings: AppSettings) -> Result<()> {
+        self.apply_settings(settings, false).map(|_| ())
+    }
+
+    pub fn apply_settings(&self, settings: AppSettings, preserve_ssh_crypto: bool) -> Result<AppSettings> {
         self.validate_settings_dir(&settings.pcap_dir)?;
         self.validate_settings_dir(&settings.log_dir)?;
         let mut settings = settings;
@@ -376,7 +383,7 @@ impl App {
         settings.mcp_args = settings.mcp_args.trim().to_string();
         settings.mcp_url = settings.mcp_url.trim().to_string();
         crate::config::validate_mcp_http_url(&settings.mcp_url)?;
-        if settings.ssh_crypto != self.settings.lock().ssh_crypto {
+        if !preserve_ssh_crypto && settings.ssh_crypto != self.settings.lock().ssh_crypto {
             settings.ssh_crypto.resolve()?;
         }
         // Agent pane can pick This computer before the Settings folder is filled in.
@@ -391,10 +398,16 @@ impl App {
             settings.default_backend = "late".into();
         }
         crate::config::remember_remote_inference_urls(&mut settings);
-        let prev_cloud = self.settings.lock().cloud_chat_enabled;
-        let prev_mcp = self.settings.lock().mcp_enabled;
-        save_settings(&self.paths.settings(), &settings)?;
-        *self.settings.lock() = settings.clone();
+        let (prev_cloud, prev_mcp) = {
+            let mut current = self.settings.lock();
+            if preserve_ssh_crypto {
+                settings.ssh_crypto = current.ssh_crypto.clone();
+            }
+            let previous = (current.cloud_chat_enabled, current.mcp_enabled);
+            save_settings(&self.paths.settings(), &settings)?;
+            *current = settings.clone();
+            previous
+        };
         if prev_cloud != settings.cloud_chat_enabled {
             let _ = crate::audit::append_detail(
                 &self.paths,
@@ -411,7 +424,7 @@ impl App {
                 serde_json::json!({ "enabled": settings.mcp_enabled }),
             );
         }
-        Ok(())
+        Ok(settings)
     }
 
     fn validate_settings_dir(&self, path: &PathBuf) -> Result<()> {
@@ -709,7 +722,15 @@ impl App {
     }
 
     pub fn reconnect(&self, session_id: &str) -> Result<SessionInfo> {
-        let spec = {
+        self.reconnect_with_host_key(session_id, None)
+    }
+
+    pub fn reconnect_with_host_key(
+        &self,
+        session_id: &str,
+        expected_host_key: Option<String>,
+    ) -> Result<SessionInfo> {
+        let mut spec = {
             let inner = self.inner.lock();
             let s = inner
                 .sessions
@@ -719,8 +740,44 @@ impl App {
                 .clone()
                 .ok_or_else(|| LateError::Message("session cannot reconnect".into()))?
         };
+        if spec.kind == SessionKind::Ssh {
+            if expected_host_key.is_some() {
+                spec.accept_unknown_host = true;
+                spec.replace_host_key = true;
+                spec.expected_host_key = expected_host_key;
+            }
+            let info = self.open_session(spec)?;
+            let _ = self.close_session(session_id);
+            return Ok(info);
+        }
         self.close_session(session_id)?;
         self.open_session(spec)
+    }
+
+    fn confirm_ssh_pin(&self, host: &str, observed_pin: Option<&str>, presented: &str) -> Result<()> {
+        let mut inner = self.inner.lock();
+        let current = inner.known.pins.get(host).map(String::as_str);
+        if current == Some(presented) {
+            return Ok(());
+        }
+        if current != observed_pin {
+            return Err(match current {
+                Some(pinned) => LateError::HostKeyMismatch {
+                    host: host.into(),
+                    pinned: pinned.into(),
+                    presented: presented.into(),
+                },
+                None => LateError::HostKeyUntrusted {
+                    host: host.into(),
+                    presented: presented.into(),
+                },
+            });
+        }
+        let mut next = inner.known.clone();
+        next.pin(host, presented);
+        next.save(&self.paths)?;
+        inner.known = next;
+        Ok(())
     }
 
     pub fn accept_host_key(&self, host: &str, fingerprint: &str) -> Result<()> {
@@ -731,12 +788,11 @@ impl App {
             ));
         }
         let (h, p) = crate::known_hosts::parse_host_port_key(host.trim())?;
+        let hk = crate::known_hosts::host_port_key(&h, p);
+        let old_pin = self.inner.lock().known.pins.get(&hk).cloned();
         let crypto = self.ssh_crypto_policy()?;
         crate::ssh::verify_fingerprint(&h, p, fp, &crypto)?;
-        let hk = crate::known_hosts::host_port_key(&h, p);
-        let mut inner = self.inner.lock();
-        inner.known.pin(&hk, fp);
-        inner.known.save(&self.paths)
+        self.confirm_ssh_pin(&hk, old_pin.as_deref(), fp)
     }
 
     pub fn open_ssh(&self, mut req: OpenSession) -> Result<SessionInfo> {
@@ -774,18 +830,20 @@ impl App {
             prepared.device.folder = Some(folder.trim().to_string());
         }
         let session_password = prepared.session_password.take();
-        let mut known = self.inner.lock().known.clone();
+        let known = self.inner.lock().known.clone();
         let ssh_pw = session_password.clone();
         let opened = ssh::open_ssh(
             &prepared.device,
             &prepared.profile,
             &self.secrets,
-            &mut known,
+            &known,
             &self.paths,
             SshConnectOpts {
                 accept_unknown_host: req.accept_unknown_host,
                 replace_host_key: req.replace_host_key,
+                expected_host_key: req.expected_host_key.as_deref(),
             },
+            |host, pinned, presented| self.confirm_ssh_pin(host, pinned, presented),
             &crypto,
             req.cols.max(1),
             req.rows.max(1),
@@ -800,11 +858,6 @@ impl App {
                 return Err(e);
             }
         };
-        {
-            let mut inner = self.inner.lock();
-            inner.known = known;
-            inner.known.save(&self.paths)?;
-        }
         if prepared.save_session {
             if req.log_session {
                 prepared.device.log_session = true;
@@ -837,8 +890,6 @@ impl App {
         reconnect.name = Some(prepared.device.name.clone());
         reconnect.cols = req.cols;
         reconnect.rows = req.rows;
-        reconnect.accept_unknown_host = req.accept_unknown_host;
-        reconnect.replace_host_key = req.replace_host_key;
         reconnect.save_session = false;
         reconnect.save_password = false;
         reconnect.log_session = req.log_session;
@@ -978,6 +1029,7 @@ impl App {
             &self.secrets,
             device.host.as_deref().unwrap_or(""),
             device.port.unwrap_or(22),
+            device.jump_host.as_deref(),
             path,
             &self.ssh_crypto_policy()?,
         )
@@ -1008,6 +1060,7 @@ impl App {
             &self.secrets,
             device.host.as_deref().unwrap_or(""),
             device.port.unwrap_or(22),
+            device.jump_host.as_deref(),
             remote,
             &dest.to_string_lossy(),
             recursive,
@@ -1035,6 +1088,7 @@ impl App {
             &self.secrets,
             device.host.as_deref().unwrap_or(""),
             device.port.unwrap_or(22),
+            device.jump_host.as_deref(),
             &src.to_string_lossy(),
             remote,
             recursive,
@@ -1049,6 +1103,7 @@ impl App {
             &self.secrets,
             device.host.as_deref().unwrap_or(""),
             device.port.unwrap_or(22),
+            device.jump_host.as_deref(),
             path,
             &self.ssh_crypto_policy()?,
         )
@@ -1061,6 +1116,7 @@ impl App {
             &self.secrets,
             device.host.as_deref().unwrap_or(""),
             device.port.unwrap_or(22),
+            device.jump_host.as_deref(),
             path,
             dir,
             &self.ssh_crypto_policy()?,
@@ -3338,6 +3394,32 @@ mod scrollback_tail_tests {
             "diff should see body from disk: {lines:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod ssh_pin_tests {
+    use super::*;
+
+    #[test]
+    fn pin_updates_merge_without_overwriting_a_concurrent_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::boot_with(LatePaths {
+            config: dir.path().into(),
+            data: dir.path().into(),
+        }).unwrap();
+        let first = crate::known_hosts::routed_host_key("router", 22, Some("lab-one"));
+        let second = crate::known_hosts::routed_host_key("router", 22, Some("lab-two"));
+        app.confirm_ssh_pin(&first, None, "SHA256:first").unwrap();
+        app.confirm_ssh_pin(&second, None, "SHA256:second").unwrap();
+        app.confirm_ssh_pin(&first, Some("SHA256:first"), "SHA256:approved").unwrap();
+        assert!(matches!(
+            app.confirm_ssh_pin(&first, Some("SHA256:first"), "SHA256:stale"),
+            Err(LateError::HostKeyMismatch { .. })
+        ));
+        let saved = KnownHosts::load(&app.paths).unwrap();
+        assert_eq!(saved.pins[&first], "SHA256:approved");
+        assert_eq!(saved.pins[&second], "SHA256:second");
     }
 }
 
